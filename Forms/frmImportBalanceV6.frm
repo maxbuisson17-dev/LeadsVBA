@@ -1,4 +1,12 @@
-
+VERSION 5.00
+Begin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} frmImportBalanceV6 
+   ClientHeight    =   9996.001
+   ClientLeft      =   228
+   ClientTop       =   936
+   ClientWidth     =   18528
+   OleObjectBlob   =   "frmImportBalanceV6.frx":0000
+   StartUpPosition =   1  'CenterOwner
+End
 Attribute VB_Name = "frmImportBalanceV6"
 Attribute VB_GlobalNameSpace = False
 Attribute VB_Creatable = False
@@ -11,11 +19,18 @@ Attribute VB_Exposed = False
 
 
 
+
+
+
+
 Option Explicit
 
 Private mCurrentPreview As Variant
 Private m_PathN As String
 Private m_PathN1 As String
+
+
+
 
 Private Sub UserForm_Initialize()
 
@@ -198,6 +213,7 @@ EH:
 End Function
 
 Private Sub cmdContinue_Click()
+    Dim macroModeStarted As Boolean
     Dim idxC As Long, idxL As Long, idxSN As Long, idxSN1 As Long
     Dim gC As Long, gL As Long, gSN As Long, gSN1 As Long
     Dim arrN4 As Variant
@@ -208,6 +224,8 @@ Private Sub cmdContinue_Click()
     Dim outMaxLen As Long
 
     On Error GoTo EH
+    BeginMacroMode
+    macroModeStarted = True
 
     If Not modSession.HasBalanceN Then
         MsgBox "Importe d'abord la balance N.", vbExclamation
@@ -290,6 +308,7 @@ EH:
     MsgBox "Erreur cmdContinue : " & Err.Description, vbCritical
     Resume CleanExit
 CleanExit:
+    If macroModeStarted Then EndMacroMode
     Exit Sub
 End Sub
 
@@ -952,6 +971,8 @@ Private Sub CleanLabelColumn2_NoAccents_InArray(ByRef arr As Variant)
 
 SafeExit:
 End Sub
+
+
 
 
 

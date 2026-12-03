@@ -15,6 +15,7 @@ Public Sub ResetImportContext()
     gImportedN        = False
     gImportedN1       = False
     gImportParamsReady = False
+    gExerciceN1       = vbNullString
     gExportMode       = emFS
     gMetaAppliedToParam = False
     gOkToGenerate     = False

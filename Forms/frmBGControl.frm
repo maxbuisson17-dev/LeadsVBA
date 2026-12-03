@@ -138,7 +138,11 @@ Private Sub lstPreview_DblClick(ByVal Cancel As MSForms.ReturnBoolean)
 End Sub
 
 Private Sub cmdContinue_Click()
+    Dim macroModeStarted As Boolean
+
     On Error GoTo EH
+    BeginMacroMode
+    macroModeStarted = True
 
     Dim colCompte As String
     Dim colLib As String
@@ -192,6 +196,7 @@ EH:
     MsgBox "Erreur cmdContinue_Click : " & Err.Number & vbCrLf & Err.Description, vbCritical
     Resume CleanExit
 CleanExit:
+    If macroModeStarted Then EndMacroMode
     Exit Sub
 End Sub
 

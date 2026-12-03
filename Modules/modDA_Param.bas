@@ -17,7 +17,8 @@ Public Sub ApplyMetaToSourceParamSheet(ByVal wbSource As Workbook)
     If Not IsValidExerciceDate_UI(gExercice, dExo) Then Err.Raise vbObjectError + 1403, , "Date d'exercice invalide."
 
     If gGenerateInKE Then
-        unitLabel = "en K€"
+        unitLabel = "en K" & ChrW$(8364)
+        
     Else
         unitLabel = "en euros"
     End If
@@ -25,7 +26,21 @@ Public Sub ApplyMetaToSourceParamSheet(ByVal wbSource As Workbook)
     wsParam.Range("B3").value = gClient
     wsParam.Range("B4").value = dExo
     wsParam.Range("B4").NumberFormat = "dd/mm/yyyy"
-    wsParam.Range("B6").value = gVersion
+
+    ' B5 = Version (deplacement depuis B6 pour liberer B6 pour DATE N-1)
+    wsParam.Range("A5").value = "Version"
+    wsParam.Range("B5").value = gVersion
+
+    ' B6 = DATE N-1 (nouvelle cellule, libelle A6 renomme)
+    wsParam.Range("A6").value = "DATE N-1"
+    Dim dN1Param As Date
+    If Len(Trim$(gExerciceN1)) > 0 And IsValidExerciceDate_UI(gExerciceN1, dN1Param) Then
+        wsParam.Range("B6").value = dN1Param
+        wsParam.Range("B6").NumberFormat = "dd/mm/yyyy"
+    Else
+        wsParam.Range("B6").value = gExerciceN1
+    End If
+
     wsParam.Range("B7").value = unitLabel
 
     wsParam.Calculate
@@ -34,8 +49,9 @@ Public Sub ApplyMetaToSourceParamSheet(ByVal wbSource As Workbook)
 
     modKETrace.LogKE "Meta applied to Param | B3=" & CStr(wsParam.Range("B3").value) & _
                      " | B4=" & Format$(CDate(wsParam.Range("B4").value), "dd/mm/yyyy") & _
-                     " | B6=" & CStr(wsParam.Range("B6").value) & _
-                     " | B7=" & CStr(wsParam.Range("B7").value), "ApplyMetaToSourceParamSheet", "Param", wbSource.name
+                     " | B5(Version)=" & CStr(wsParam.Range("B5").value) & _
+                     " | B6(DateN1)=" & CStr(wsParam.Range("B6").value) & _
+                     " | B7=" & CStr(wsParam.Range("B7").value), "ApplyMetaToSourceParamSheet", "Param", wbSource.Name
 CleanExit:
     Exit Sub
 EH:
@@ -53,7 +69,8 @@ Public Sub ResetSourceParamPlaceholders(ByVal wbSource As Workbook)
 
     wsParam.Range("B3").value = "'@CLIENT"
     wsParam.Range("B4").value = "'@DATE"
-    wsParam.Range("B6").value = "'@VERSION"
+    wsParam.Range("B5").value = "'@VERSION"
+    wsParam.Range("B6").value = "'@DATE_N1"
     wsParam.Range("B7").value = "'@euros"
 End Sub
 

@@ -1,44 +1,44 @@
 Attribute VB_Name = "modOrchestrator"
 ' ============================================================
-' modOrchestrator.bas - Point d'entree unique LeadsWizard
-' Flux YES : balance directe -> CDC -> frmLeadMeta -> Generation
-' Flux NO  : frmImportBalanceV6 -> CDC -> frmLeadMeta -> Generation
+' modOrchestrator.bas - Point d'entree unique LeadsWizard V1.2
+' Entry point : frmapoint
+'   cmdcompare -> RunCompareFlow : balance comparative 4 colonnes
+'   cmdcreate  -> frmImportBalanceV6 : 2 fichiers N / N-1
 ' ============================================================
 Option Explicit
 
 ' ============================================================
-' ENTRY POINT
+' ENTRY POINT - ouvre frmapoint (choix du flux)
 ' ============================================================
 Public Sub Importer_BG_V4()
-    ' Desactiver tous les add-ins au lancement (evite toute interference externe)
+    On Error GoTo ErrHandler             ' AJOUT: capture d'erreur pour garantir EndMacroMode
+    BeginMacroMode                       ' AJOUT: déprotège les feuilles si premier niveau (profondeur 0->1)
     DisableAllAddins
+    modExportEngine.ShowSourceHome       ' fond : onglet EasYFS (jamais un ecran gris)
+    Dim uf As New frmapoint
+    uf.Show vbModal
 
-    Dim userChoice As VbMsgBoxResult
-    userChoice = MsgBox("Importer une balance comparative N / N-1 ?", _
-                        vbQuestion + vbYesNoCancel, "Import balance")
-    Select Case userChoice
-        Case vbYes
-            gEntryPointWasYes = True
-            RunYesFlow
-        Case vbNo
-            gEntryPointWasYes = False
-            Dim ufImp As New frmImportBalanceV6
-            ufImp.Show vbModal
-            Unload ufImp
-        Case Else
-            ' Annuler
-    End Select
+CleanExit:                               ' AJOUT: sortie propre garantissant la re-protection
+    EndMacroMode                         ' AJOUT: re-protège si retour au niveau 0
+    Exit Sub
+
+ErrHandler:                              ' AJOUT: re-protection avant message d'erreur
+    MsgBox "Erreur lors du lancement : " & Err.Description, vbCritical
+    Resume CleanExit
 End Sub
 
 ' ============================================================
-' FLUX YES - balance unique 4 colonnes
+' FLUX COMPARE - balance unique 4 colonnes (appele par frmapoint)
 ' ============================================================
-Private Sub RunYesFlow()
+Public Sub RunCompareFlow()
     On Error GoTo EH
+
+    BeginMacroMode                       ' AJOUT: déprotège ou incrémente profondeur si déjà dans une macro
 
     ' 1. Selectionner et charger la balance via modImportUnified
     '    gFullData est deja normalise 4 cols par PickAndLoadBalance
     If Not PickAndLoadBalance() Then GoTo CleanExit
+    modExportEngine.ShowSourceHome       ' retour au fond EasYFS apres lecture du fichier
 
     ' 2. Verifier que gFullData est exploitable
     If IsEmpty(gFullData) Or Not IsArray(gFullData) Then
@@ -53,6 +53,7 @@ Private Sub RunYesFlow()
     ' 4. Navigation selon erreurs CDC
     If gOkToGenerate Then
         ' Importer dans BG source avant frmLeadMeta
+        modExportEngine.EnsureWorkingSheetsHidden False
         ImportIntoBG_FromFullData
         Dim ufMeta As New frmLeadMeta
         ufMeta.Show vbModal
@@ -64,6 +65,7 @@ Private Sub RunYesFlow()
     End If
 
 CleanExit:
+    EndMacroMode                         ' AJOUT: re-protège si retour au niveau 0
     Exit Sub
 EH:
     MsgBox "Erreur flux OUI : " & Err.Description, vbExclamation
@@ -88,12 +90,16 @@ Private Function PickAndLoadBalance() As Boolean
     End With
     gBalancePath = CStr(f)
 
-    ' VBYES : tenter d'abord l'import comparative 4 colonnes.
-    arrRaw = modImportUnified.ImportFile_ToBalance4Cols(gBalancePath, info)
-    If Not modImportUnified.ImportUnified_ArrayHasRows4Cols(arrRaw) Then
-        ' Fallback securise pour formats importables en 3 colonnes.
-        arrRaw = modImportUnified.ImportFile_ToBalance3Cols(gBalancePath, info)
-    End If
+    If modImportUnified.IsFecTextFile(gBalancePath) Then                          ' MODIF: FEC detecte AVANT l'essai 4 colonnes (JournalCode numerique pris pour un compte sinon).
+        arrRaw = modImportUnified.ImportFile_ToBalance3Cols(gBalancePath, info)   ' MODIF: FEC -> Compte / Libelle / Solde N.
+    Else                                                                          ' MODIF
+        ' VBYES : tenter d'abord l'import comparative 4 colonnes.
+        arrRaw = modImportUnified.ImportFile_ToBalance4Cols(gBalancePath, info)
+        If Not modImportUnified.ImportUnified_ArrayHasRows4Cols(arrRaw) Then
+            ' Fallback securise pour formats importables en 3 colonnes.
+            arrRaw = modImportUnified.ImportFile_ToBalance3Cols(gBalancePath, info)
+        End If
+    End If                                                                        ' MODIF
 
     If Not modImportUnified.ImportUnified_ArrayHasRows(arrRaw) Then
         MsgBox "Import impossible : aucune ligne exploitable." & vbCrLf & info, vbExclamation
@@ -127,7 +133,7 @@ Public Function PickAndLoadPreview() As Boolean
     On Error GoTo EH
 
     With Application.FileDialog(msoFileDialogFilePicker)
-        .title = "S"&ChrW$(233)&"lectionner un fichier Excel"
+        .title = "S" & ChrW$(233) & "lectionner un fichier Excel"
         .Filters.Clear
         .Filters.Add "Fichiers Excel", "*.xlsx;*.xlsm;*.xls"
         .AllowMultiSelect = False
@@ -137,10 +143,14 @@ Public Function PickAndLoadPreview() As Boolean
 
     gBalancePath = CStr(f)
 
-    arrRaw = modImportUnified.ImportFile_ToBalance4Cols(gBalancePath, info)
-    If Not modImportUnified.ImportUnified_ArrayHasRows4Cols(arrRaw) Then
-        arrRaw = modImportUnified.ImportFile_ToBalance3Cols(gBalancePath, info)
-    End If
+    If modImportUnified.IsFecTextFile(gBalancePath) Then                          ' MODIF: priorite a la detection FEC.
+        arrRaw = modImportUnified.ImportFile_ToBalance3Cols(gBalancePath, info)   ' MODIF
+    Else                                                                          ' MODIF
+        arrRaw = modImportUnified.ImportFile_ToBalance4Cols(gBalancePath, info)
+        If Not modImportUnified.ImportUnified_ArrayHasRows4Cols(arrRaw) Then
+            arrRaw = modImportUnified.ImportFile_ToBalance3Cols(gBalancePath, info)
+        End If
+    End If                                                                        ' MODIF
 
     If Not modImportUnified.ImportUnified_ArrayHasRows(arrRaw) Then
         MsgBox "Import impossible : aucune ligne exploitable." & vbCrLf & info, vbExclamation
@@ -193,7 +203,7 @@ Public Function LoadFullDataCustomCols( _
 
     If idxCompte <= 0 Or idxLib <= 0 Or idxN <= 0 Or idxN1 <= 0 Then GoTo CleanExit
 
-    Set wb = Workbooks.Open(fileName:=gBalancePath, UpdateLinks:=0, ReadOnly:=True, IgnoreReadOnlyRecommended:=True, AddToMru:=False)
+    Set wb = OpenWorkbookQuiet(gBalancePath)
     Set ws = GetFirstNonEmptySheetPublic(wb)
     If ws Is Nothing Then GoTo CleanExit
 
@@ -286,10 +296,22 @@ End Function
 ' gFullData est deja rempli et BG importe
 ' ============================================================
 Public Sub RunAfterBGError()
+    On Error GoTo ErrHandler             ' AJOUT: capture d'erreur pour garantir EndMacroMode
+    BeginMacroMode                       ' AJOUT: déprotège ou incrémente profondeur
+
+    modExportEngine.EnsureWorkingSheetsHidden False
     ImportIntoBG_FromFullData
     Dim ufMeta As New frmLeadMeta
     ufMeta.Show vbModal
     Unload ufMeta
+
+CleanExit:                               ' AJOUT: sortie propre
+    EndMacroMode                         ' AJOUT: re-protège si retour au niveau 0
+    Exit Sub
+
+ErrHandler:                              ' AJOUT: re-protection avant message d'erreur
+    MsgBox "Erreur RunAfterBGError : " & Err.Description, vbCritical
+    Resume CleanExit
 End Sub
 
 ' ============================================================
@@ -301,6 +323,7 @@ Public Sub RunGenerateLeads_V4()
     Dim oldScreen As Boolean, oldEvents As Boolean
     Dim oldAlerts As Boolean, oldCalc As XlCalculation
     Dim exportSucceeded As Boolean
+    Dim finalPath As String
 
     If Not IsValidExerciceDate_UI(gExercice, dExo) Then
         MsgBox "La date d'exercice est invalide.", vbExclamation
@@ -313,6 +336,24 @@ Public Sub RunGenerateLeads_V4()
     oldCalc = Application.Calculation
 
     On Error GoTo EH
+
+    BeginMacroMode                       ' AJOUT: déprotège si premier niveau (après validation date, avant ScreenUpdating=False)
+
+    ' Fond : onglet EasYFS du wbSource, affiche et rafraichi (plus d'ecran gris).
+    modExportEngine.ShowSourceHome
+
+    ' Choix du fichier de sortie AVANT la generation : la fenetre d'enregistrement
+    ' s'ouvre sur l'onglet EasYFS, ecran encore actif. Annulation : rien n'est genere.
+    If Not modExportEngine.PickExportTargetPath(finalPath) Then GoTo CleanExit
+    modExportEngine.ShowSourceHome       ' zone de la boite de dialogue redessinee
+
+    ' AJOUT: afficher la fenetre d'avancement avant de desactiver ScreenUpdating
+    On Error Resume Next
+    Load frmProgressGeneration
+    frmProgressGeneration.Show vbModeless
+    On Error GoTo EH
+    modExportEngine.RepaintBackdrop
+
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     Application.DisplayAlerts = False
@@ -320,12 +361,14 @@ Public Sub RunGenerateLeads_V4()
 
     ' 1. Formules de mapping dans BG (colonnes E:S)
     InjectMappingFormulas_BG
+    frmProgressGeneration.UpdateProgress "Int" & ChrW$(233) & "gration de la balance et calcul du mapping", 1, 7  ' AJOUT
 
     ' 2. Metadonnees dans Param du wbSource
     ApplyMetaToSourceParamSheet ThisWorkbook
 
     ' 3. Recalcul complet wbSource
     ForceFullRecalc
+    frmProgressGeneration.UpdateProgress "Int" & ChrW$(233) & "gration des param" & ChrW$(232) & "tres clients", 2, 7  ' AJOUT
 
     ' 4. KE : diviser C:D du BG source par 1000, puis recalculer
     '    APRES le recalc initial pour travailler sur valeurs numeriques
@@ -337,12 +380,8 @@ Public Sub RunGenerateLeads_V4()
     ' 5. Creer wbOut en valeurs, details, formatage, enregistrement
     Application.Calculation = xlCalculationAutomatic
     exportSucceeded = False
-    ExportValuesCopy_WithoutLeads_ToBalanceFolder_V4
-
-    If Err.Number = 0 Then
-        MsgBox "Fichier g"&ChrW$(233)&"n"&ChrW$(233)&"r"&ChrW$(233)&" et enregistr"&ChrW$(233)&" avec succ"&ChrW$(232)&"s.", vbInformation
-    End If
-    If Err.Number = 0 Then exportSucceeded = gLastExportSucceeded
+    ExportValuesCopy_WithoutLeads_ToBalanceFolder_V4 finalPath
+    exportSucceeded = gLastExportSucceeded
 
 CleanExit:
     ResetSourceAfterExport
@@ -351,14 +390,24 @@ CleanExit:
     Application.DisplayAlerts = oldAlerts
     Application.EnableEvents = oldEvents
     Application.ScreenUpdating = oldScreen
+    EndMacroMode                         ' AJOUT: re-protège si retour au niveau 0 (après restauration états Excel)
+    frmProgressGeneration.CloseProgress  ' AJOUT: fermer la fenetre d'avancement avant le message final
+    ' Message sur l'onglet EasYFS ; le wbOut (enregistre, nom definitif) n'apparait qu'ensuite.
+    modExportEngine.ShowSourceHome
     If exportSucceeded Then
-        MsgBox "Fichier généré et enregistré avec succès.", vbInformation
-        ActivateWorkbookOnBSView gLastExportedWorkbook
+        MsgBox "Fichier g" & ChrW$(233) & "n" & ChrW$(233) & "r" & ChrW$(233) & " et enregistr" & ChrW$(233) & " avec succ" & ChrW$(232) & "s.", vbInformation
+        modExportEngine.RevealExportedWorkbook gLastExportedWorkbook
     End If
     Exit Sub
 EH:
-    MsgBox "Erreur génération : " & Err.Number & vbCrLf & Err.Description, vbCritical
-    Resume CleanExit
+    Dim ehNum As Long, ehDesc As String
+    ehNum = Err.Number: ehDesc = Err.Description   ' capture avant On Error (qui remet Err a zero)
+    On Error Resume Next
+    frmProgressGeneration.CloseProgress  ' AJOUT: fermer la fenetre d'avancement avant le message d'erreur
+    modExportEngine.ShowSourceHome
+    On Error GoTo 0
+    MsgBox "Erreur g" & ChrW$(233) & "n" & ChrW$(233) & "ration : " & ehNum & vbCrLf & ehDesc, vbCritical
+    Resume CleanExit                     ' AJOUT: Resume CleanExit garantit l'appel à EndMacroMode
 End Sub
 
 ' Division C:D du BG source par 1000 (valeurs uniquement, pas formules)
@@ -381,7 +430,7 @@ End Sub
 ' Reset wbSource apres export
 Private Sub ResetSourceAfterExport()
     On Error Resume Next
-    'ClearSourceBG_AtoD_ExceptHeader ThisWorkbook  ' Desactive temporairement
+    ClearSourceBG_AtoD_ExceptHeader ThisWorkbook
     ResetSourceParamPlaceholders ThisWorkbook
     gMetaAppliedToParam = False
     On Error GoTo 0
@@ -449,7 +498,7 @@ Public Function PromptSaveAsPath_NoUI(ByVal initialPath As String) As Variant
     PromptSaveAsPath_NoUI = Application.GetSaveAsFilename( _
         InitialFileName:=initialPath, _
         FileFilter:="Classeur Excel (*.xlsx), *.xlsx", _
-        title:="Enregistrer le fichier g&"ChrW$(233)&"n"&ChrW$(233)&"r"&ChrW$(233)&")
+        title:="Enregistrer le fichier genere")
     Exit Function
 EH:
     PromptSaveAsPath_NoUI = False

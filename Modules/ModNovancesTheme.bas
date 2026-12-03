@@ -17,6 +17,8 @@ Public Const NOVANCES_CARD As Long = 16777215        ' RGB(255, 255, 255) - Cart
 Public Const NOVANCES_BORDER As Long = 15066597      ' RGB(213, 218, 229) - Bordures
 Public Const NOVANCES_MUTED As Long = 7697781        ' RGB(117, 126, 141) - Texte secondaire
 Public Const NOVANCES_TEXT As Long = 2696220          ' RGB(28, 37, 65)  - Texte principal
+Public Const NOVANCES_BUTTON_GRAY As Long = 12632256  ' AJOUT: RGB(192, 192, 192) - Bouton secondaire par Caption
+Public Const NOVANCES_BLACK As Long = 0               ' AJOUT: RGB(0, 0, 0) - Texte noir par Caption
 
 ' ---- POLICES ----
 Public Const FONT_TITLE As String = "Poppins"
@@ -97,6 +99,7 @@ Private Sub StylerControle(ctrl As MSForms.Control)
                 ctrl.BackColor = NOVANCES_BLUE
                 ctrl.ForeColor = NOVANCES_WHITE
             End If
+            ApplyCaptionSpecificButtonStyle ctrl ' AJOUT: surcharge uniquement les Captions exactes demandees.
             
         Case "CheckBox"
             With ctrl
@@ -174,6 +177,45 @@ Private Sub StylerControle(ctrl As MSForms.Control)
     
 End Sub
 
+'============================================================
+' STYLES SPECIFIQUES AUX BOUTONS IDENTIFIES PAR CAPTION
+'============================================================
+Public Sub AppliquerStylesBoutonsParCaption(frm As MSForms.UserForm)
+    Dim ctrl As MSForms.Control
+
+    If frm Is Nothing Then Exit Sub
+
+    For Each ctrl In frm.Controls
+        ApplyCaptionSpecificStyleRecursive ctrl ' AJOUT: permet un appel direct depuis un UserForm si necessaire.
+    Next ctrl
+End Sub
+
+Private Sub ApplyCaptionSpecificStyleRecursive(ctrl As MSForms.Control)
+    Dim childCtrl As MSForms.Control
+
+    On Error Resume Next
+    If TypeName(ctrl) = "CommandButton" Then ApplyCaptionSpecificButtonStyle ctrl ' AJOUT: applique le style par Caption au bouton courant.
+
+    If TypeName(ctrl) = "Frame" Then
+        For Each childCtrl In ctrl.Controls
+            ApplyCaptionSpecificStyleRecursive childCtrl ' AJOUT: applique aussi aux boutons contenus dans les Frames.
+        Next childCtrl
+    End If
+    On Error GoTo 0
+End Sub
+
+Private Sub ApplyCaptionSpecificButtonStyle(ctrl As MSForms.Control)
+    On Error Resume Next
+    Select Case CStr(ctrl.caption)
+        Case "J'AI DEJA UNE BALANCE COMPARATIVE"
+            ctrl.BackColor = RGB(192, 0, 0)          ' AJOUT: fond rouge pour cette Caption exacte.
+            ctrl.ForeColor = NOVANCES_WHITE          ' AJOUT: police blanche pour cette Caption exacte.
+        Case "Enregistrer la balance"
+            ctrl.BackColor = NOVANCES_BUTTON_GRAY    ' AJOUT: fond gris pour cette Caption exacte.
+            ctrl.ForeColor = NOVANCES_BLACK          ' AJOUT: police noire pour cette Caption exacte.
+    End Select
+    On Error GoTo 0
+End Sub
 '============================================================
 ' BARRE DE TITRE PERSONNALISEE (bandeau navy en haut)
 ' Ajouter un Label nomme "lblTitleBar" en haut du form

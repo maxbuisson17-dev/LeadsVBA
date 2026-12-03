@@ -1,9 +1,9 @@
 VERSION 5.00
 Begin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} frmBalanceType 
-   ClientHeight    =   5952
+   ClientHeight    =   7128
    ClientLeft      =   144
    ClientTop       =   744
-   ClientWidth     =   7320
+   ClientWidth     =   8844.001
    OleObjectBlob   =   "frmBalanceType.frx":0000
    StartUpPosition =   1  'CenterOwner
 End
@@ -24,23 +24,25 @@ Attribute VB_Exposed = False
 
 
 
+
 Option Explicit
 
 Public SelectedMode As eBalance4ColsMode
 Public SelectedColN As String
+
 
 Private Sub UserForm_Initialize()
     On Error GoTo EH
 
     ModNovancesTheme.AppliquerTheme Me
     ModNovancesTheme.AjouterBarreTitre Me, "Format de la balance"
-    Me.Caption = "Type balance 4 colonnes"
+    Me.caption = "Type balance 4 colonnes"
 
     ' Defaut: N/N-1 sur colonne C
     optBalNN1.Value = True
     optBalDebitCredit.Value = False
-    optColC.Value = True
-    optColD.Value = False
+    OptColC.Value = True
+    OptColD.Value = False
     ApplyColChoiceState
     UpdateSelectionFromUI
 
@@ -84,7 +86,7 @@ End Sub
 Private Sub optColC_Click()
     On Error GoTo EH
 
-    If optColC.Value Then optColD.Value = False
+    If OptColC.Value Then OptColD.Value = False
     UpdateSelectionFromUI
 
 CleanExit:
@@ -97,7 +99,7 @@ End Sub
 Private Sub optColD_Click()
     On Error GoTo EH
 
-    If optColD.Value Then optColC.Value = False
+    If OptColD.Value Then OptColC.Value = False
     UpdateSelectionFromUI
 
 CleanExit:
@@ -157,14 +159,14 @@ Private Sub ApplyColChoiceState()
     On Error GoTo EH
 
     canChooseCol = CBool(optBalNN1.Value)
-    SetOptionState optColC, canChooseCol
-    SetOptionState optColD, canChooseCol
+    SetOptionState OptColC, canChooseCol
+    SetOptionState OptColD, canChooseCol
 
     If canChooseCol Then
-        If Not optColC.Value And Not optColD.Value Then optColC.Value = True
+        If Not OptColC.Value And Not OptColD.Value Then OptColC.Value = True
     Else
-        optColC.Value = False
-        optColD.Value = False
+        OptColC.Value = False
+        OptColD.Value = False
     End If
 
 CleanExit:
@@ -181,7 +183,7 @@ Private Sub UpdateSelectionFromUI()
         SelectedMode = b4DebitCredit
         SelectedColN = ""
     Else
-        If optColD.Value Then
+        If OptColD.Value Then
             SelectedMode = b4NN1_ColD
             SelectedColN = "D"
         Else

@@ -1,9 +1,9 @@
 VERSION 5.00
 Begin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} frmBGError 
    ClientHeight    =   8436.001
-   ClientLeft      =   144
-   ClientTop       =   744
-   ClientWidth     =   11784
+   ClientLeft      =   156
+   ClientTop       =   756
+   ClientWidth     =   11772
    OleObjectBlob   =   "frmBGError.frx":0000
    StartUpPosition =   1  'CenterOwner
 End
@@ -12,6 +12,8 @@ Attribute VB_GlobalNameSpace = False
 Attribute VB_Creatable = False
 Attribute VB_PredeclaredId = True
 Attribute VB_Exposed = False
+
+
 
 
 
@@ -62,7 +64,7 @@ Private Sub UserForm_Initialize()
     If gControlRows Is Nothing Then
         AddListRow "lstReport", "Aucun controle disponible", "X", "!"
     Else
-        For i = 1 To gControlRows.Count
+        For i = 1 To gControlRows.count
             testName = CStr(gControlRows(i)(0))
             isOk = CBool(gControlRows(i)(1))
             isCritical = CBool(gControlRows(i)(2))

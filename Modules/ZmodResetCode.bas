@@ -6,7 +6,7 @@ Public Sub Overwrite_All_VBA()
 End Sub
 
 Public Sub ResetVBA_OverwriteAll_FromFolder()
-    Const ROOT As String = "C:\Users\M.Buisson\Desktop\26 Leads project\VBA Claude\"
+    Const ROOT As String = "C:\Users\M.Buisson\Desktop\_26 Leads project\VBA Claude\"
     Dim keepModule As String
     Dim removed As Long
     Dim importedModules As Long
@@ -15,7 +15,7 @@ Public Sub ResetVBA_OverwriteAll_FromFolder()
 
     On Error GoTo EH
 
-    keepModule = Reset_GetExecutingModuleName("ResetCode")
+    keepModule = Reset_GetExecutingModuleName("ZmodResetCode")
     Debug.Print "[ResetCode] ROOT=" & ROOT
     Debug.Print "[ResetCode] Running module kept during execution: " & keepModule
 
@@ -45,7 +45,7 @@ Private Function Reset_RemoveAllComponents(ByVal wb As Workbook, ByVal keepName 
 
     Set vbComps = wb.VBProject.VBComponents
 
-    For i = vbComps.Count To 1 Step -1
+    For i = vbComps.count To 1 Step -1
         Set comp = vbComps.item(i)
         If comp.Type = 1 Or comp.Type = 2 Or comp.Type = 3 Then
             If StrComp(comp.name, keepName, vbTextCompare) <> 0 Then

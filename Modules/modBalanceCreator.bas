@@ -26,7 +26,7 @@ Public Function DetectBalanceFormat_FromPath(ByVal filePath As String) As eBalan
 
     On Error GoTo EH
 
-    Set wb = Workbooks.Open(fileName:=filePath, UpdateLinks:=0, ReadOnly:=True, IgnoreReadOnlyRecommended:=True, AddToMru:=False)
+    Set wb = OpenWorkbookQuiet(filePath)
     Set ws = GetFirstNonEmptySheet(wb)
     If ws Is Nothing Then GoTo CleanExit
 
@@ -54,7 +54,7 @@ Public Function LoadBalanceArray_FromExcelPath(ByVal path As String) As Variant
 
     On Error GoTo EH
 
-    Set wb = Workbooks.Open(fileName:=path, UpdateLinks:=0, ReadOnly:=True, IgnoreReadOnlyRecommended:=True, AddToMru:=False)
+    Set wb = OpenWorkbookQuiet(path)
     Set ws = GetFirstNonEmptySheet(wb)
 
     If ws Is Nothing Then GoTo CleanExit
@@ -109,8 +109,25 @@ Public Function ExcelBalance_ToBalanceArray_FromPath(ByVal pathXls As String) As
     ExcelBalance_ToBalanceArray_FromPath = BalanceExcel_ToBalanceArray_FromPath(pathXls)
 End Function
 
-Public Function FEC_ToBalanceArray_FromPath(ByVal pathTxt As String) As Variant
-    Dim f As Integer
+' MODIF: outInfo (optionnel) = diagnostic ou cause d'echec explicite.
+' MODIF: outStats (optionnel) = Array(encodage, delimiteur, lignes lues hors en-tete, lignes exploitees,
+'        total debit, total credit, comptes distincts CompteNum, comptes produits) - utilise par Test_ImportFEC_LF.
+Public Function FEC_ToBalanceArray_FromPath(ByVal pathTxt As String, Optional ByRef outInfo As String, Optional ByRef outStats As Variant) As Variant
+    Const PROC As String = "FEC_ToBalanceArray_FromPath"                       ' MODIF: nom pour les traces.
+    Dim lines As Variant                                                       ' MODIF: lignes lues par modImportUnified.ReadTextFileLines.
+    Dim encoding As String                                                     ' MODIF: encodage detecte.
+    Dim hdrIdx As Long                                                         ' MODIF: index de la ligne d'en-tete.
+    Dim li As Long                                                             ' MODIF: index de ligne courante.
+    Dim linesRead As Long                                                      ' MODIF: lignes non vides lues hors en-tete.
+    Dim linesUsed As Long                                                      ' MODIF: lignes avec un compte exploitable.
+    Dim totalDebit As Double                                                   ' MODIF: controle Total Debit.
+    Dim totalCredit As Double                                                  ' MODIF: controle Total Credit.
+    Dim dbt As Double                                                          ' MODIF: debit de la ligne.
+    Dim crd As Double                                                          ' MODIF: credit de la ligne.
+    Dim dictRawAcc As Object                                                   ' MODIF: comptes CompteNum distincts (controle).
+    Dim rawAccCount As Long                                                    ' MODIF: nb comptes distincts (outStats).
+    Dim outCount As Long                                                       ' MODIF: nb comptes produits (outStats).
+    Dim succeeded As Boolean                                                   ' MODIF: balance produite.
     Dim lineText As String
     Dim delim As String
     Dim headers() As String
@@ -118,7 +135,10 @@ Public Function FEC_ToBalanceArray_FromPath(ByVal pathTxt As String) As Variant
     Dim idxLib As Long
     Dim idxDebit As Long
     Dim idxCredit As Long
+    Dim idxCompAuxNum As Long           ' index de CompAuxNum (-1 si absent)
     Dim dict As Object
+    Dim dict401aux As Object            ' soldes cumules par auxiliaire 401 (option A ou B)
+    Dim dict411aux As Object            ' soldes cumules par auxiliaire 411
     Dim parts() As String
     Dim acc As String
     Dim lib As String
@@ -129,39 +149,67 @@ Public Function FEC_ToBalanceArray_FromPath(ByVal pathTxt As String) As Variant
     Dim i As Long
     Dim outRow As Long
     Dim maxIdx As Long
+    Dim compAux As String               ' valeur brute de CompAuxNum
+    Dim auxKey As String                ' cle de regroupement du tiers
 
     On Error GoTo EH
 
-    If Len(Trim$(pathTxt)) = 0 Then Exit Function
+    outInfo = vbNullString                                                     ' MODIF
+    If Len(Trim$(pathTxt)) = 0 Then
+        outInfo = "Chemin FEC vide"                                            ' MODIF: cause explicite.
+        GoTo CleanExit                                                         ' MODIF: passe par CleanExit pour renseigner outStats.
+    End If
+    modKETrace.LogKE "START | path=" & pathTxt, PROC                           ' MODIF: trace.
 
-    f = FreeFile
-    Open pathTxt For Input As #f
+    lines = modImportUnified.ReadTextFileLines(pathTxt, encoding)              ' MODIF: lecture binaire (LF/CRLF/CR, BOM, UTF-8/ANSI) au lieu de Line Input.
+    hdrIdx = modImportUnified.ImportUnified_FirstNonEmptyLineIndex(lines)      ' MODIF: premiere ligne non vide = en-tete.
+    If hdrIdx < 0 Then                                                         ' MODIF
+        outInfo = "Fichier FEC illisible ou vide"                              ' MODIF: cause explicite.
+        GoTo CleanExit                                                         ' MODIF
+    End If                                                                     ' MODIF
+    lineText = CStr(lines(hdrIdx))                                             ' MODIF: remplace Line Input d'en-tete.
 
-    If EOF(f) Then GoTo CleanExit
-    Line Input #f, lineText
-    Do While Len(Trim$(lineText)) = 0 And Not EOF(f)
-        Line Input #f, lineText
-    Loop
+    If Not modImportUnified.ImportUnified_HeaderLineIsSane(lineText, PROC) Then ' MODIF: garde-fou (en-tete > 2000 car. ou CR/LF residuels).
+        outInfo = "Fins de ligne non decoupees"                                ' MODIF: cause explicite.
+        GoTo CleanExit                                                         ' MODIF
+    End If                                                                     ' MODIF
 
     delim = DetectDelimiter2(lineText)
-    If Len(delim) = 0 Then GoTo CleanExit
+    If Len(delim) = 0 Then
+        outInfo = "Delimiteur non detecte"                                     ' MODIF: cause explicite.
+        GoTo CleanExit
+    End If
+    modKETrace.LogKE "encodage=" & encoding & " | delim=" & modImportUnified.ImportUnified_DelimiterLabel(delim) & _
+                     " | lignes fichier=" & CStr(UBound(lines) + 1), PROC      ' MODIF: trace encodage / delimiteur.
 
     headers = Split(lineText, delim)
     headers(LBound(headers)) = StripUtf8Bom(headers(LBound(headers)))
     FindFecColumns headers, idxCompte, idxLib, idxDebit, idxCredit
-    If idxCompte < 0 Or idxLib < 0 Or idxDebit < 0 Or idxCredit < 0 Then GoTo CleanExit
+    If idxCompte < 0 Or idxLib < 0 Or idxDebit < 0 Or idxCredit < 0 Then
+        outInfo = "En-tete FEC non reconnu (CompteNum / CompteLib / Debit / Credit)" ' MODIF: cause explicite.
+        GoTo CleanExit
+    End If
+    FindFecAuxColumns headers, idxCompAuxNum        ' detection de CompAuxNum (option B)
 
     maxIdx = idxCompte
     If idxLib > maxIdx Then maxIdx = idxLib
     If idxDebit > maxIdx Then maxIdx = idxDebit
     If idxCredit > maxIdx Then maxIdx = idxCredit
+    If idxCompAuxNum >= 0 And idxCompAuxNum > maxIdx Then maxIdx = idxCompAuxNum
 
     Set dict = CreateObject("Scripting.Dictionary")
     dict.CompareMode = vbBinaryCompare
+    Set dict401aux = CreateObject("Scripting.Dictionary")
+    dict401aux.CompareMode = vbBinaryCompare
+    Set dict411aux = CreateObject("Scripting.Dictionary")
+    dict411aux.CompareMode = vbBinaryCompare
+    Set dictRawAcc = CreateObject("Scripting.Dictionary")                      ' MODIF: controle des comptes distincts.
+    dictRawAcc.CompareMode = vbBinaryCompare                                   ' MODIF
 
-    Do While Not EOF(f)
-        Line Input #f, lineText
+    For li = hdrIdx + 1 To UBound(lines)                                       ' MODIF: boucle sur le tableau (remplace Do While Not EOF).
+        lineText = CStr(lines(li))                                             ' MODIF: remplace Line Input.
         If Len(Trim$(lineText)) = 0 Then GoTo NextLine
+        linesRead = linesRead + 1                                              ' MODIF: controle lignes lues.
 
         parts = Split(lineText, delim)
         If UBound(parts) < maxIdx Then GoTo NextLine
@@ -170,20 +218,50 @@ Public Function FEC_ToBalanceArray_FromPath(ByVal pathTxt As String) As Variant
         If Len(acc) = 0 Then GoTo NextLine
 
         lib = SanitizeLabel3(GetField(parts, idxLib))
-        solde = ParseDoubleFR3(GetField(parts, idxDebit)) - ParseDoubleFR3(GetField(parts, idxCredit))
+        dbt = ParseDoubleFR3(GetField(parts, idxDebit))                        ' MODIF: debit isole pour le controle (meme parsing qu'avant).
+        crd = ParseDoubleFR3(GetField(parts, idxCredit))                       ' MODIF: credit isole pour le controle (meme parsing qu'avant).
+        solde = dbt - crd                                                      ' MODIF: calcul identique a l'existant (Debit - Credit).
+        linesUsed = linesUsed + 1                                              ' MODIF
+        totalDebit = totalDebit + dbt                                          ' MODIF
+        totalCredit = totalCredit + crd                                        ' MODIF
+        If Not dictRawAcc.Exists(acc) Then dictRawAcc.Add acc, True            ' MODIF
 
-        If dict.Exists(acc) Then
-            rec = dict(acc)
-            If Len(CStr(rec(0))) = 0 And Len(lib) > 0 Then rec(0) = lib
-            rec(1) = CDbl(rec(1)) + solde
-            dict(acc) = rec
-        Else
-            dict.Add acc, Array(lib, solde)
+        ' Comptes 401/411 : routage vers les dicts auxiliaires pour classification par tiers.
+        ' Option A : CompteNum contient deja l'auxiliaire (ex. "401001234", Len > 3).
+        ' Option B : CompteNum est la racine ("401") et CompAuxNum identifie le tiers.
+        ' Les deux options peuvent coexister dans le meme FEC.
+        If Left$(acc, 3) = "401" Or Left$(acc, 3) = "411" Then
+            If Len(acc) > 3 Then
+                auxKey = acc                            ' Option A
+            ElseIf idxCompAuxNum >= 0 Then
+                compAux = Trim$(GetField(parts, idxCompAuxNum))
+                If Len(compAux) > 0 Then
+                    auxKey = acc & "||" & compAux       ' Option B : cle composite
+                Else
+                    auxKey = acc                        ' CompAuxNum vide : cle = racine
+                End If
+            Else
+                auxKey = acc                            ' Pas de colonne CompAuxNum
+            End If
+            If Left$(acc, 3) = "401" Then
+                Fec_Accumulate dict401aux, auxKey, lib, solde
+            Else
+                Fec_Accumulate dict411aux, auxKey, lib, solde
+            End If
+            GoTo NextLine
         End If
-NextLine:
-    Loop
 
-    If dict.Count = 0 Then GoTo CleanExit
+        Fec_Accumulate dict, acc, lib, solde
+NextLine:
+    Next li                                                                    ' MODIF: fin de boucle sur le tableau.
+
+    ' Classification des auxiliaires en quatre comptes synthetiques, ajout dans dict
+    Aux_Classify401_411ToDict dict401aux, dict411aux, dict
+
+    If dict.Count = 0 Then
+        outInfo = "0 ecriture exploitable (" & CStr(linesRead) & " ligne(s) lue(s))" ' MODIF: cause explicite.
+        GoTo CleanExit
+    End If
 
     keys = dict.keys
     SortStringArray3 keys
@@ -198,14 +276,26 @@ NextLine:
     Next i
 
     FEC_ToBalanceArray_FromPath = outArr
+    succeeded = True                                                           ' MODIF
+    outInfo = CStr(linesUsed) & " ecritures, " & CStr(dict.Count) & " comptes, encodage " & encoding & _
+              ", delimiteur " & modImportUnified.ImportUnified_DelimiterLabel(delim)   ' MODIF: diagnostic succes.
+    modKETrace.LogKE "OK | lignes lues=" & CStr(linesRead) & " | exploitees=" & CStr(linesUsed) & _
+                     " | debit=" & Format$(totalDebit, "0.00") & " | credit=" & Format$(totalCredit, "0.00") & _
+                     " | comptes FEC=" & CStr(dictRawAcc.Count) & " | comptes produits=" & CStr(dict.Count), PROC ' MODIF: trace.
 
 CleanExit:
-    On Error Resume Next
-    If f <> 0 Then Close #f
+    On Error Resume Next                                                       ' MODIF: plus de fichier ouvert (lecture en une fois).
+    If Not dictRawAcc Is Nothing Then rawAccCount = dictRawAcc.Count           ' MODIF
+    If Not dict Is Nothing Then outCount = dict.Count                          ' MODIF
+    outStats = Array(encoding, modImportUnified.ImportUnified_DelimiterLabel(delim), linesRead, linesUsed, _
+                     totalDebit, totalCredit, rawAccCount, outCount)           ' MODIF: statistiques, meme en cas d'echec.
+    If Not succeeded Then modKETrace.LogKE "ECHEC | " & outInfo, PROC          ' MODIF: trace de la cause.
     On Error GoTo 0
     Exit Function
 
 EH:
+    modKETrace.LogKE "ERROR " & Err.Number & " : " & Err.Description, PROC      ' MODIF: trace.
+    outInfo = "Erreur lecture FEC : " & Err.Description                        ' MODIF: cause explicite.
     FEC_ToBalanceArray_FromPath = Empty
     Resume CleanExit
 End Function
@@ -213,101 +303,50 @@ End Function
 Public Function FEC_ToBalanceArray_FromExcelPath(ByVal pathXls As String, Optional ByRef outInfo As String) As Variant
     Dim wb As Workbook
     Dim ws As Worksheet
-    Dim lastRow As Long
-    Dim lastCol As Long
-    Dim headers() As String
-    Dim delim As String
-    Dim headerLine As String
-    Dim idxCompte As Long
-    Dim idxLib As Long
-    Dim idxDebit As Long
-    Dim idxCredit As Long
-    Dim maxIdx As Long
     Dim dict As Object
-    Dim r As Long
-    Dim parts() As String
-    Dim acc As String
-    Dim lib As String
-    Dim solde As Double
-    Dim rec As Variant
+    Dim parsedRows As Long
+    Dim parsedSheets As Long
     Dim keys As Variant
+    Dim rec As Variant
     Dim outArr() As Variant
     Dim i As Long
     Dim outRow As Long
-    Dim parsedRows As Long
+    Dim sheetRows As Long
 
     On Error GoTo EH
 
-    If Len(Trim$(pathXls)) = 0 Then Exit Function
+    If Len(Trim$(pathXls)) = 0 Then
+        outInfo = "Chemin FEC Excel vide."                         ' MODIF: message clair si chemin absent.
+        Exit Function
+    End If
 
-    Set wb = Workbooks.Open(fileName:=pathXls, UpdateLinks:=0, ReadOnly:=True, IgnoreReadOnlyRecommended:=True, AddToMru:=False)
-    Set ws = Fec_FirstNonEmptySheet(wb)
-    If ws Is Nothing Then GoTo CleanExit
+    Set wb = OpenWorkbookQuiet(pathXls) ' MODIF: ouverture Excel conservee pour les FEC .xlsx.
 
-    lastRow = Fec_LastUsedRow(ws)
-    lastCol = Fec_LastUsedCol(ws)
-    If lastRow < 2 Or lastCol < 1 Then GoTo CleanExit
+    Dim dict401aux As Object            ' auxiliaires 401 cumules sur toutes les feuilles
+    Dim dict411aux As Object            ' auxiliaires 411 cumules sur toutes les feuilles
 
     Set dict = CreateObject("Scripting.Dictionary")
     dict.CompareMode = vbBinaryCompare
+    Set dict401aux = CreateObject("Scripting.Dictionary")
+    dict401aux.CompareMode = vbBinaryCompare
+    Set dict411aux = CreateObject("Scripting.Dictionary")
+    dict411aux.CompareMode = vbBinaryCompare
 
-    ' Cas special: CSV importe dans Excel en une seule colonne.
-    If lastCol = 1 Then
-        headerLine = CStr(ws.Cells(1, 1).Value2)
-        headerLine = StripUtf8Bom(headerLine)
-        delim = DetectDelimiter2(headerLine)
-        If Len(delim) > 0 Then
-            headers = Split(headerLine, delim)
-            headers(LBound(headers)) = StripUtf8Bom(headers(LBound(headers)))
-            FindFecColumns headers, idxCompte, idxLib, idxDebit, idxCredit
-            If idxCompte < 0 Or idxLib < 0 Or idxDebit < 0 Or idxCredit < 0 Then GoTo CleanExit
-
-            maxIdx = idxCompte
-            If idxLib > maxIdx Then maxIdx = idxLib
-            If idxDebit > maxIdx Then maxIdx = idxDebit
-            If idxCredit > maxIdx Then maxIdx = idxCredit
-
-            For r = 2 To lastRow
-                If Len(Trim$(CStr(ws.Cells(r, 1).Value2))) = 0 Then GoTo NextR_OneCol
-                parts = Split(CStr(ws.Cells(r, 1).Value2), delim)
-                If UBound(parts) < maxIdx Then GoTo NextR_OneCol
-
-                acc = KeepDigits3(GetField(parts, idxCompte))
-                If Len(acc) = 0 Then GoTo NextR_OneCol
-
-                lib = SanitizeLabel3(GetField(parts, idxLib))
-                solde = ParseDoubleFR3(GetField(parts, idxDebit)) - ParseDoubleFR3(GetField(parts, idxCredit))
-                parsedRows = parsedRows + 1
-                Fec_Accumulate dict, acc, lib, solde
-NextR_OneCol:
-            Next r
+    For Each ws In wb.Worksheets
+        sheetRows = 0
+        If Fec_ReadWorksheetToDict(ws, dict, sheetRows, dict401aux, dict411aux) Then
+            parsedRows = parsedRows + sheetRows
+            parsedSheets = parsedSheets + 1
         End If
-    End If
+    Next ws
 
-    ' Cas normal Excel: colonnes separees.
+    ' Classification des auxiliaires 401/411 en quatre comptes synthetiques
+    Aux_Classify401_411ToDict dict401aux, dict411aux, dict
+
     If dict.Count = 0 Then
-        ReDim headers(0 To lastCol - 1)
-        For i = 1 To lastCol
-            headers(i - 1) = CStr(ws.Cells(1, i).Value2)
-        Next i
-        headers(LBound(headers)) = StripUtf8Bom(headers(LBound(headers)))
-
-        FindFecColumns headers, idxCompte, idxLib, idxDebit, idxCredit
-        If idxCompte < 0 Or idxLib < 0 Or idxDebit < 0 Or idxCredit < 0 Then GoTo CleanExit
-
-        For r = 2 To lastRow
-            acc = KeepDigits3(CStr(ws.Cells(r, idxCompte + 1).Value2))
-            If Len(acc) = 0 Then GoTo NextR_Normal
-
-            lib = SanitizeLabel3(CStr(ws.Cells(r, idxLib + 1).Value2))
-            solde = ParseDoubleFR3(ws.Cells(r, idxDebit + 1).Value2) - ParseDoubleFR3(ws.Cells(r, idxCredit + 1).Value2)
-            parsedRows = parsedRows + 1
-            Fec_Accumulate dict, acc, lib, solde
-NextR_Normal:
-        Next r
+        outInfo = "FEC Excel non detecte : en-tetes CompteNum/CompteLib/Debit/Credit introuvables ou aucune ligne exploitable." ' MODIF: message clair si .xlsx non FEC.
+        GoTo CleanExit
     End If
-
-    If dict.Count = 0 Then GoTo CleanExit
 
     keys = dict.keys
     SortStringArray3 keys
@@ -321,7 +360,7 @@ NextR_Normal:
         outArr(outRow, 3) = CDbl(rec(1))
     Next i
 
-    outInfo = "FEC Excel detecte : " & CStr(parsedRows) & " lignes, " & CStr(dict.Count) & " comptes"
+    outInfo = "FEC Excel detecte : " & CStr(parsedRows) & " lignes, " & CStr(dict.Count) & " comptes, " & CStr(parsedSheets) & " feuille(s)" ' MODIF: diagnostic import FEC Excel.
     FEC_ToBalanceArray_FromExcelPath = outArr
 
 CleanExit:
@@ -331,9 +370,207 @@ CleanExit:
     Exit Function
 EH:
     FEC_ToBalanceArray_FromExcelPath = Empty
+    outInfo = "Erreur lecture FEC Excel : " & Err.Description        ' MODIF: message clair si ouverture/lecture impossible.
     Resume CleanExit
 End Function
 
+Private Function Fec_ReadWorksheetToDict(ByVal ws As Worksheet, ByVal dict As Object, ByRef parsedRows As Long, _
+    Optional ByVal dict401aux As Object, Optional ByVal dict411aux As Object) As Boolean
+    Dim lastRow As Long
+    Dim lastCol As Long
+    Dim headerRow As Long
+    Dim idxCompte As Long
+    Dim idxLib As Long
+    Dim idxDebit As Long
+    Dim idxCredit As Long
+    Dim idxCompAuxNum As Long           ' index 0-base de CompAuxNum (-1 si absent)
+    Dim maxIdx As Long
+    Dim delim As String
+    Dim r As Long
+    Dim c As Long
+    Dim parts() As String
+    Dim hdrParts() As String            ' en-tetes delimitees pour detection CompAuxNum
+    Dim acc As String
+    Dim lib As String
+    Dim solde As Double
+    Dim compAux As String
+    Dim auxKey As String
+    Dim useAux As Boolean               ' True si les dicts auxiliaires sont fournis
+
+    On Error GoTo EH
+    If ws Is Nothing Then Exit Function
+
+    useAux = (Not dict401aux Is Nothing) And (Not dict411aux Is Nothing)
+
+    lastRow = Fec_LastUsedRow(ws)
+    lastCol = Fec_LastUsedCol(ws)
+    If lastRow < 2 Or lastCol < 1 Then Exit Function
+
+    If lastCol = 1 Then
+        headerRow = Fec_FindDelimitedHeaderRow(ws, lastRow, delim, idxCompte, idxLib, idxDebit, idxCredit)
+        If headerRow = 0 Then Exit Function
+
+        ' Detection de CompAuxNum dans les en-tetes delimitees (option B)
+        hdrParts = Split(CStr(ws.Cells(headerRow, 1).Value2), delim)
+        FindFecAuxColumns hdrParts, idxCompAuxNum
+
+        maxIdx = idxCompte
+        If idxLib > maxIdx Then maxIdx = idxLib
+        If idxDebit > maxIdx Then maxIdx = idxDebit
+        If idxCredit > maxIdx Then maxIdx = idxCredit
+        If idxCompAuxNum >= 0 And idxCompAuxNum > maxIdx Then maxIdx = idxCompAuxNum
+
+        For r = headerRow + 1 To lastRow
+            If Len(Trim$(CStr(ws.Cells(r, 1).Value2))) = 0 Then GoTo NextR_OneCol
+            parts = Split(CStr(ws.Cells(r, 1).Value2), delim)
+            If UBound(parts) < maxIdx Then GoTo NextR_OneCol
+
+            acc = KeepDigits3(GetField(parts, idxCompte))
+            If Len(acc) = 0 Then GoTo NextR_OneCol
+
+            lib = SanitizeLabel3(GetField(parts, idxLib))
+            solde = ParseDoubleFR3(GetField(parts, idxDebit)) - ParseDoubleFR3(GetField(parts, idxCredit))
+            parsedRows = parsedRows + 1
+
+            ' Routage 401/411 vers dicts auxiliaires
+            If useAux And (Left$(acc, 3) = "401" Or Left$(acc, 3) = "411") Then
+                If Len(acc) > 3 Then
+                    auxKey = acc
+                ElseIf idxCompAuxNum >= 0 Then
+                    compAux = Trim$(GetField(parts, idxCompAuxNum))
+                    If Len(compAux) > 0 Then auxKey = acc & "||" & compAux Else auxKey = acc
+                Else
+                    auxKey = acc
+                End If
+                If Left$(acc, 3) = "401" Then
+                    Fec_Accumulate dict401aux, auxKey, lib, solde
+                Else
+                    Fec_Accumulate dict411aux, auxKey, lib, solde
+                End If
+                GoTo NextR_OneCol
+            End If
+
+            Fec_Accumulate dict, acc, lib, solde
+NextR_OneCol:
+        Next r
+    Else
+        headerRow = Fec_FindHeaderRow(ws, lastRow, lastCol, idxCompte, idxLib, idxDebit, idxCredit)
+        If headerRow = 0 Then Exit Function
+
+        ' Detection de CompAuxNum dans les en-tetes cellule par cellule (option B)
+        idxCompAuxNum = -1
+        For c = 1 To lastCol
+            If NormalizeHeader3(CStr(ws.Cells(headerRow, c).Value2)) = "compauxnum" Then
+                idxCompAuxNum = c - 1   ' 0-base pour coherence avec les autres idx
+                Exit For
+            End If
+        Next c
+
+        For r = headerRow + 1 To lastRow
+            acc = KeepDigits3(CStr(ws.Cells(r, idxCompte + 1).Value2))
+            If Len(acc) = 0 Then GoTo NextR_Normal
+
+            lib = SanitizeLabel3(CStr(ws.Cells(r, idxLib + 1).Value2))
+            solde = ParseDoubleFR3(ws.Cells(r, idxDebit + 1).Value2) - ParseDoubleFR3(ws.Cells(r, idxCredit + 1).Value2)
+            parsedRows = parsedRows + 1
+
+            ' Routage 401/411 vers dicts auxiliaires
+            If useAux And (Left$(acc, 3) = "401" Or Left$(acc, 3) = "411") Then
+                If Len(acc) > 3 Then
+                    auxKey = acc
+                ElseIf idxCompAuxNum >= 0 Then
+                    compAux = Trim$(CStr(ws.Cells(r, idxCompAuxNum + 1).Value2))
+                    If Len(compAux) > 0 Then auxKey = acc & "||" & compAux Else auxKey = acc
+                Else
+                    auxKey = acc
+                End If
+                If Left$(acc, 3) = "401" Then
+                    Fec_Accumulate dict401aux, auxKey, lib, solde
+                Else
+                    Fec_Accumulate dict411aux, auxKey, lib, solde
+                End If
+                GoTo NextR_Normal
+            End If
+
+            Fec_Accumulate dict, acc, lib, solde
+NextR_Normal:
+        Next r
+    End If
+
+    Fec_ReadWorksheetToDict = (parsedRows > 0)
+    Exit Function
+EH:
+    Fec_ReadWorksheetToDict = False
+End Function
+
+Private Function Fec_FindHeaderRow(ByVal ws As Worksheet, ByVal lastRow As Long, ByVal lastCol As Long, ByRef idxCompte As Long, ByRef idxLib As Long, ByRef idxDebit As Long, ByRef idxCredit As Long) As Long
+    Dim r As Long
+    Dim c As Long
+    Dim headers() As String
+    Dim scanLastRow As Long
+
+    scanLastRow = WorksheetFunction.Min(lastRow, 50)                       ' MODIF: cherche les en-tetes FEC dans les 50 premieres lignes utiles.
+    For r = 1 To scanLastRow
+        ReDim headers(0 To lastCol - 1)
+        For c = 1 To lastCol
+            headers(c - 1) = CStr(ws.Cells(r, c).Value2)
+        Next c
+        headers(LBound(headers)) = StripUtf8Bom(headers(LBound(headers)))
+
+        FindFecColumns headers, idxCompte, idxLib, idxDebit, idxCredit
+        If idxCompte >= 0 And idxLib >= 0 And idxDebit >= 0 And idxCredit >= 0 And Fec_HeaderHasFecSignature(headers) Then ' MODIF: evite de confondre une balance Debit/Credit avec un FEC Excel.
+            Fec_FindHeaderRow = r
+            Exit Function
+        End If
+    Next r
+End Function
+
+Private Function Fec_FindDelimitedHeaderRow(ByVal ws As Worksheet, ByVal lastRow As Long, ByRef delim As String, ByRef idxCompte As Long, ByRef idxLib As Long, ByRef idxDebit As Long, ByRef idxCredit As Long) As Long
+    Dim r As Long
+    Dim headerLine As String
+    Dim headers() As String
+    Dim tryDelim As String
+    Dim scanLastRow As Long
+
+    scanLastRow = WorksheetFunction.Min(lastRow, 50)                       ' MODIF: cherche les en-tetes FEC mono-colonne dans les 50 premieres lignes.
+    For r = 1 To scanLastRow
+        headerLine = StripUtf8Bom(CStr(ws.Cells(r, 1).Value2))
+        If Len(Trim$(headerLine)) = 0 Then GoTo NextR
+
+        tryDelim = DetectDelimiter2(headerLine)
+        If Len(tryDelim) = 0 Then GoTo NextR
+
+        headers = Split(headerLine, tryDelim)
+        headers(LBound(headers)) = StripUtf8Bom(headers(LBound(headers)))
+        FindFecColumns headers, idxCompte, idxLib, idxDebit, idxCredit
+        If idxCompte >= 0 And idxLib >= 0 And idxDebit >= 0 And idxCredit >= 0 And Fec_HeaderHasFecSignature(headers) Then ' MODIF: evite de confondre une balance Debit/Credit mono-colonne avec un FEC.
+            delim = tryDelim
+            Fec_FindDelimitedHeaderRow = r
+            Exit Function
+        End If
+NextR:
+    Next r
+End Function
+Private Function Fec_HeaderHasFecSignature(ByRef headers() As String) As Boolean
+    Dim i As Long
+    Dim h As String
+    Dim score As Long
+
+    For i = LBound(headers) To UBound(headers)
+        h = NormalizeHeader3(headers(i))
+        Select Case h
+            Case "journalcode", "journallib", "ecriturenum", "ecrituredate", _
+                 "compauxnum", "compauxlib", "pieceref", "piecedate", _
+                 "ecriturelib", "validdate", "montantdevise", "idevise", _
+                 "datelet", "lettrage", "etablissementcode"
+                score = score + 1
+        End Select
+        If score >= 2 Then                                                 ' MODIF: signature structurelle FEC minimale, au-dela de Compte/Debit/Credit.
+            Fec_HeaderHasFecSignature = True
+            Exit Function
+        End If
+    Next i
+End Function
 Public Function ImporterFECtoBG(Optional ByRef outSelectedPath As String, Optional ByVal pathTxt As String = vbNullString) As Variant
     Dim vPath As Variant
     Dim filePath As String
@@ -398,7 +635,7 @@ Public Function Balance_LoadFromExcelPath(ByVal path As String) As Variant
 
     On Error GoTo EH
 
-    Set wb = Workbooks.Open(fileName:=path, UpdateLinks:=0, ReadOnly:=True, IgnoreReadOnlyRecommended:=True, AddToMru:=False)
+    Set wb = OpenWorkbookQuiet(path)
     Set ws = GetFirstNonEmptySheet(wb)
     If ws Is Nothing Then GoTo CleanExit
 
@@ -762,13 +999,24 @@ Public Function Balance_Normalize(ByVal arr As Variant) As Variant
     Dim keys As Variant
     Dim outArr() As Variant
     Dim maxLen As Long
-    Dim has401Aux As Boolean
-    Dim has411Aux As Boolean
-    Dim sum401 As Double
-    Dim sum411 As Double
-    Dim c401 As String
-    Dim c411 As String
     Dim outRow As Long
+    ' --- Dictionnaires par auxiliaire : chaque cle = CompteNum d'un auxiliaire 401 ou 411 ---
+    Dim dict401 As Object       ' cle = CompteNum auxiliaire, valeur = Array(lib, solde cumule)
+    Dim dict411 As Object       ' cle = CompteNum auxiliaire, valeur = Array(lib, solde cumule)
+    Dim keys401 As Variant
+    Dim keys411 As Variant
+    Dim auxSolde As Double
+    ' --- Accumulateurs des quatre categories comptables ---
+    Dim sum4010 As Double       ' Fournisseurs - centralisateur  (soldes auxiliaires < 0)
+    Dim sum4011 As Double       ' Fournisseurs debiteurs         (soldes auxiliaires > 0)
+    Dim sum4110 As Double       ' Clients - centralisateur       (soldes auxiliaires > 0)
+    Dim sum4111 As Double       ' Clients crediteurs             (soldes auxiliaires < 0)
+    Dim has4010 As Boolean, has4011 As Boolean
+    Dim has4110 As Boolean, has4111 As Boolean
+    Dim padLen As Long
+    Dim c4010 As String, c4011 As String, c4110 As String, c4111 As String
+    ' Tolerance : ecart < 0,005 (demi-centime) => solde auxiliaire considere nul, exclu
+    Const TOLERANCE As Double = 0.005
 
     On Error GoTo EH
 
@@ -779,8 +1027,15 @@ Public Function Balance_Normalize(ByVal arr As Variant) As Variant
 
     Set dict = CreateObject("Scripting.Dictionary")
     dict.CompareMode = vbBinaryCompare
+    ' Initialisation des dictionnaires par auxiliaire 401 et 411
+    Set dict401 = CreateObject("Scripting.Dictionary")
+    dict401.CompareMode = vbBinaryCompare
+    Set dict411 = CreateObject("Scripting.Dictionary")
+    dict411.CompareMode = vbBinaryCompare
 
     n = UBound(arr, 1)
+
+    ' === PHASE 1 : Accumulation des soldes par compte/auxiliaire ===
     For i = 1 To n
         acc = modUtils.KeepDigits(CStr(Nz2(arr(i, 1), "")))
         If Len(acc) = 0 Then GoTo NextI
@@ -790,18 +1045,30 @@ Public Function Balance_Normalize(ByVal arr As Variant) As Variant
         lib = SanitizeLabel2(CStr(Nz2(arr(i, 2), "")))
         amount = ParseDoubleFR2(Nz2(arr(i, 3), 0#))
 
+        ' Comptes auxiliaires 401 (longueur > 3).
+        ' Si synthetique (4010...0, 4011...0 deja genere par le lecteur FEC ou une
+        ' execution precedente) : transmis au dict principal sans re-classification.
+        ' Sinon : accumule dans dict401 pour classification ulterieure.
         If Left$(acc, 3) = "401" And Len(acc) > 3 Then
-            has401Aux = True
-            sum401 = sum401 + amount
+            If Aux_IsSynthetic401_411(acc) Then
+                Fec_Accumulate dict, acc, lib, amount
+            Else
+                Fec_Accumulate dict401, acc, lib, amount
+            End If
             GoTo NextI
         End If
 
+        ' Comptes auxiliaires 411 (longueur > 3) : meme logique.
         If Left$(acc, 3) = "411" And Len(acc) > 3 Then
-            has411Aux = True
-            sum411 = sum411 + amount
+            If Aux_IsSynthetic401_411(acc) Then
+                Fec_Accumulate dict, acc, lib, amount
+            Else
+                Fec_Accumulate dict411, acc, lib, amount
+            End If
             GoTo NextI
         End If
 
+        ' Tous les autres comptes : logique inchangee
         If dict.Exists(acc) Then
             rec = dict(acc)
             If Len(CStr(rec(0))) = 0 And Len(lib) > 0 Then rec(0) = lib
@@ -815,27 +1082,100 @@ NextI:
 
     If maxLen < 3 Then maxLen = 3
 
-    If has401Aux Then
-        c401 = "401" & String$(maxLen - 3, "0")
-        If dict.Exists(c401) Then
-            rec = dict(c401)
-            rec(1) = CDbl(rec(1)) + sum401
-            If Len(CStr(rec(0))) = 0 Then rec(0) = "Centralisation 401*"
-            dict(c401) = rec
+    ' === PHASE 2 : Classification des auxiliaires 401 en deux categories ===
+    ' Convention comptable : solde = debit - credit
+    '   solde <  0  => crediteur => Fournisseurs - centralisateur (compte 4010...)
+    '   solde >  0  => debiteur  => Fournisseurs debiteurs        (compte 4011...)
+    '   |solde| < TOLERANCE      => solde nul, exclu des deux categories
+    If dict401.Count > 0 Then
+        keys401 = dict401.keys
+        For i = LBound(keys401) To UBound(keys401)
+            rec = dict401(keys401(i))
+            auxSolde = CDbl(rec(1))
+            If Abs(auxSolde) < TOLERANCE Then GoTo NextAux401
+            If auxSolde < 0 Then
+                sum4010 = sum4010 + auxSolde    ' crediteur : Fournisseurs - centralisateur
+                has4010 = True
+            ElseIf auxSolde > 0 Then
+                sum4011 = sum4011 + auxSolde    ' debiteur : Fournisseurs debiteurs
+                has4011 = True
+            End If
+NextAux401:
+        Next i
+    End If
+
+    ' === PHASE 2 : Classification des auxiliaires 411 en deux categories ===
+    '   solde >  0  => debiteur  => Clients - centralisateur (compte 4110...)
+    '   solde <  0  => crediteur => Clients crediteurs        (compte 4111...)
+    '   |solde| < TOLERANCE      => solde nul, exclu des deux categories
+    If dict411.Count > 0 Then
+        keys411 = dict411.keys
+        For i = LBound(keys411) To UBound(keys411)
+            rec = dict411(keys411(i))
+            auxSolde = CDbl(rec(1))
+            If Abs(auxSolde) < TOLERANCE Then GoTo NextAux411
+            If auxSolde > 0 Then
+                sum4110 = sum4110 + auxSolde    ' debiteur : Clients - centralisateur
+                has4110 = True
+            ElseIf auxSolde < 0 Then
+                sum4111 = sum4111 + auxSolde    ' crediteur : Clients crediteurs
+                has4111 = True
+            End If
+NextAux411:
+        Next i
+    End If
+
+    ' === PHASE 3 : Creation des quatre comptes synthetiques ===
+    ' Le prefixe fait 4 chiffres ; on complete par des zeros jusqu'a maxLen.
+    ' Si maxLen < 4 (cas improbable), padLen = 0 et le numero est le prefixe seul.
+    padLen = maxLen - 4
+    If padLen < 0 Then padLen = 0
+
+    ' 4010...0 : Fournisseurs - centralisateur (solde negatif conserve)
+    If has4010 Then
+        c4010 = "4010" & String$(padLen, "0")
+        If dict.Exists(c4010) Then
+            rec = dict(c4010)
+            rec(1) = CDbl(rec(1)) + sum4010
+            dict(c4010) = rec
         Else
-            dict.Add c401, Array("Centralisation 401*", sum401)
+            dict.Add c4010, Array("Fournisseurs - centralisateur", sum4010)
         End If
     End If
 
-    If has411Aux Then
-        c411 = "411" & String$(maxLen - 3, "0")
-        If dict.Exists(c411) Then
-            rec = dict(c411)
-            rec(1) = CDbl(rec(1)) + sum411
-            If Len(CStr(rec(0))) = 0 Then rec(0) = "Centralisation 411*"
-            dict(c411) = rec
+    ' 4011...0 : Fournisseurs debiteurs (solde positif conserve)
+    If has4011 Then
+        c4011 = "4011" & String$(padLen, "0")
+        If dict.Exists(c4011) Then
+            rec = dict(c4011)
+            rec(1) = CDbl(rec(1)) + sum4011
+            dict(c4011) = rec
         Else
-            dict.Add c411, Array("Centralisation 411*", sum411)
+            dict.Add c4011, Array("Fournisseurs debiteurs", sum4011)
+        End If
+    End If
+
+    ' 4110...0 : Clients - centralisateur (solde positif conserve)
+    If has4110 Then
+        c4110 = "4110" & String$(padLen, "0")
+        If dict.Exists(c4110) Then
+            rec = dict(c4110)
+            rec(1) = CDbl(rec(1)) + sum4110
+            dict(c4110) = rec
+        Else
+            dict.Add c4110, Array("Clients - centralisateur", sum4110)
+        End If
+    End If
+
+    ' 4111...0 : Clients crediteurs (solde negatif conserve)
+    If has4111 Then
+        c4111 = "4111" & String$(padLen, "0")
+        If dict.Exists(c4111) Then
+            rec = dict(c4111)
+            rec(1) = CDbl(rec(1)) + sum4111
+            dict(c4111) = rec
+        Else
+            dict.Add c4111, Array("Clients crediteurs", sum4111)
         End If
     End If
 
@@ -1082,28 +1422,49 @@ Public Function BGCompil_Compile(ByVal arrN As Variant, ByVal arrN1 As Variant) 
 
     On Error GoTo EH
 
+    ' --- ETAPE 1 : Normalisation individuelle de chaque balance (digits bruts, sans padding) ---
     nN = Balance_Normalize(arrN)
     nN1 = Balance_Normalize(arrN1)
 
+    ' --- ETAPE 2 : Calcul de maxLen sur N ET N-1 AVANT fusion ---
+    ' Correctif structurel : la longueur cible est determinee en observant les deux
+    ' balances simultanement. Ainsi un compte "101300" (N) et "1013000000" (N-1)
+    ' produisent la meme cle padde "1013000000" avant insertion dans le dictionnaire.
+    maxLen = 0
+    If BGCompil_ArrayHasRows(nN) Then
+        For i = 1 To UBound(nN, 1)
+            If Len(CStr(nN(i, 1))) > maxLen Then maxLen = Len(CStr(nN(i, 1)))
+        Next i
+    End If
+    If BGCompil_ArrayHasRows(nN1) Then
+        For i = 1 To UBound(nN1, 1)
+            If Len(CStr(nN1(i, 1))) > maxLen Then maxLen = Len(CStr(nN1(i, 1)))
+        Next i
+    End If
+    If maxLen < 1 Then maxLen = 1
+
+    ' --- ETAPE 3 : Compilation avec cles paddees a maxLen avant insertion ---
+    ' Le padding est applique ICI, pas a la sortie. Un meme compte logique produit
+    ' donc toujours la meme cle dans le dictionnaire, quelle que soit la longueur
+    ' d'origine dans la balance source (N ou N-1).
     Set dict = CreateObject("Scripting.Dictionary")
     dict.CompareMode = vbBinaryCompare
 
     If BGCompil_ArrayHasRows(nN) Then
         For i = 1 To UBound(nN, 1)
-            key = CStr(nN(i, 1))
+            key = PadRightZeros(CStr(nN(i, 1)), maxLen)
             If Len(key) = 0 Then GoTo NextN
             rec = Array(vbNullString, 0#, vbNullString, 0#)
             rec(0) = CStr(Nz2(nN(i, 2), ""))
             rec(1) = ParseDoubleFR2(Nz2(nN(i, 3), 0#))
             dict(key) = rec
-            If Len(key) > maxLen Then maxLen = Len(key)
 NextN:
         Next i
     End If
 
     If BGCompil_ArrayHasRows(nN1) Then
         For i = 1 To UBound(nN1, 1)
-            key = CStr(nN1(i, 1))
+            key = PadRightZeros(CStr(nN1(i, 1)), maxLen)
             If Len(key) = 0 Then GoTo NextN1
 
             If dict.Exists(key) Then
@@ -1115,7 +1476,6 @@ NextN:
             rec(2) = CStr(Nz2(nN1(i, 2), ""))
             rec(3) = ParseDoubleFR2(Nz2(nN1(i, 3), 0#))
             dict(key) = rec
-            If Len(key) > maxLen Then maxLen = Len(key)
 NextN1:
         Next i
     End If
@@ -1125,32 +1485,47 @@ NextN1:
         Exit Function
     End If
 
-    If maxLen < 1 Then maxLen = 1
-
     keys = dict.keys
     SortStringArray keys
 
+    ' --- ETAPE 4 : Restitution ---
+    ' Les cles sont deja paddees a maxLen : pas de PadRightZeros2 supplementaire.
+    ' Libelle : priorite N, fallback N-1. Soldes : col 3 = N, col 4 = N-1.
+    ' Les lignes ou SoldeN = 0 ET SoldeN-1 = 0 sont exclues de l'output.
     ReDim outArr(1 To dict.Count, 1 To 4)
     outRow = 0
 
     For i = LBound(keys) To UBound(keys)
-        outRow = outRow + 1
         rec = dict(keys(i))
 
+        Dim vSoldeN As Double, vSoldeN1 As Double
+        vSoldeN = CDbl(Nz2(rec(1), 0#))
+        vSoldeN1 = CDbl(Nz2(rec(3), 0#))
+
+        ' Exclusion des comptes a double solde nul
+        If vSoldeN = 0# And vSoldeN1 = 0# Then GoTo NextKey
+
+        outRow = outRow + 1
         libN = CStr(Nz2(rec(0), ""))
         libN1 = CStr(Nz2(rec(2), ""))
 
-        outArr(outRow, 1) = PadRightZeros2(CStr(keys(i)), maxLen)
+        outArr(outRow, 1) = CStr(keys(i))
         If Len(libN) > 0 Then
             outArr(outRow, 2) = libN
         Else
             outArr(outRow, 2) = libN1
         End If
-        outArr(outRow, 3) = CDbl(Nz2(rec(1), 0#))
-        outArr(outRow, 4) = CDbl(Nz2(rec(3), 0#))
+        outArr(outRow, 3) = vSoldeN
+        outArr(outRow, 4) = vSoldeN1
+NextKey:
     Next i
 
-    BGCompil_Compile = outArr
+    If outRow = 0 Then
+        BGCompil_Compile = Empty
+        Exit Function
+    End If
+
+    BGCompil_Compile = ShrinkRows4(outArr, outRow)
     Exit Function
 
 EH:
@@ -1763,6 +2138,10 @@ Private Function StripUtf8Bom(ByVal s As String) As String
             Exit Function
         End If
     End If
+    If Left$(s, 3) = ChrW$(239) & ChrW$(187) & ChrW$(191) Then                 ' MODIF: BOM UTF-8 lu en ANSI (3 caracteres), ex. FEC Excel mono-colonne.
+        StripUtf8Bom = Mid$(s, 4)                                              ' MODIF
+        Exit Function                                                          ' MODIF
+    End If                                                                     ' MODIF
     StripUtf8Bom = s
 End Function
 
@@ -1956,7 +2335,7 @@ Private Function ParseDoubleFR3(ByVal v As Variant) As Double
     ParseDoubleFR3 = ParseDoubleFR_Safe(v)
 End Function
 
-Private Function NormalizeHeader_FR(ByVal s As String) As String
+Public Function NormalizeHeader_FR(ByVal s As String) As String
     Dim t As String
 
     t = LCase$(Trim$(CStr(s)))
@@ -2100,4 +2479,110 @@ End Function
 
 Private Function Round2(ByVal d As Double) As Double
     Round2 = VBA.Round(d, 2)
+End Function
+
+' ============================================================
+' 8. HELPERS CLASSIFICATION 401/411
+' ============================================================
+
+Private Sub FindFecAuxColumns(ByRef headers() As String, ByRef idxCompAuxNum As Long)
+    ' Detecte l'index 0-base de la colonne CompAuxNum dans un tableau d'en-tetes.
+    ' Retourne -1 si la colonne est absente.
+    Dim i As Long
+    idxCompAuxNum = -1
+    For i = LBound(headers) To UBound(headers)
+        If NormalizeHeader3(headers(i)) = "compauxnum" Then
+            idxCompAuxNum = i
+            Exit For
+        End If
+    Next i
+End Sub
+
+Private Sub Aux_Classify401_411ToDict(ByVal dict401aux As Object, ByVal dict411aux As Object, ByVal dictOut As Object)
+    ' Parcourt les soldes cumules par auxiliaire (dict401aux, dict411aux) et les classe
+    ' dans quatre comptes synthetiques ajoutes a dictOut.
+    ' Convention : solde = debit - credit (positif = debiteur, negatif = crediteur).
+    ' 401 crediteur (< 0) -> "4010" : Fournisseurs - centralisateur
+    ' 401 debiteur  (> 0) -> "4011" : Fournisseurs debiteurs
+    ' 411 debiteur  (> 0) -> "4110" : Clients - centralisateur
+    ' 411 crediteur (< 0) -> "4111" : Clients crediteurs
+    ' Les auxiliaires a solde nul (dans la tolerance) sont exclus.
+    Const TOLERANCE As Double = 0.005
+    Dim k As Variant
+    Dim rec As Variant
+    Dim auxSolde As Double
+    Dim sum4010 As Double, sum4011 As Double
+    Dim sum4110 As Double, sum4111 As Double
+    Dim has4010 As Boolean, has4011 As Boolean
+    Dim has4110 As Boolean, has4111 As Boolean
+
+    On Error GoTo EH
+
+    If Not dict401aux Is Nothing Then
+        For Each k In dict401aux.keys
+            rec = dict401aux(k)
+            auxSolde = CDbl(rec(1))
+            If Abs(auxSolde) >= TOLERANCE Then
+                If auxSolde < 0 Then
+                    sum4010 = sum4010 + auxSolde : has4010 = True
+                ElseIf auxSolde > 0 Then
+                    sum4011 = sum4011 + auxSolde : has4011 = True
+                End If
+            End If
+        Next k
+    End If
+
+    If Not dict411aux Is Nothing Then
+        For Each k In dict411aux.keys
+            rec = dict411aux(k)
+            auxSolde = CDbl(rec(1))
+            If Abs(auxSolde) >= TOLERANCE Then
+                If auxSolde > 0 Then
+                    sum4110 = sum4110 + auxSolde : has4110 = True
+                ElseIf auxSolde < 0 Then
+                    sum4111 = sum4111 + auxSolde : has4111 = True
+                End If
+            End If
+        Next k
+    End If
+
+    ' Injection des quatre comptes synthetiques dans le dict de sortie.
+    ' Les cles "4010"/"4011"/"4110"/"4111" seront paddees a maxLen en aval
+    ' par BGCompil_Compile via PadRightZeros.
+    If has4010 Then Fec_Accumulate dictOut, "4010", "Fournisseurs - centralisateur", sum4010
+    If has4011 Then Fec_Accumulate dictOut, "4011", "Fournisseurs debiteurs", sum4011
+    If has4110 Then Fec_Accumulate dictOut, "4110", "Clients - centralisateur", sum4110
+    If has4111 Then Fec_Accumulate dictOut, "4111", "Clients crediteurs", sum4111
+    Exit Sub
+EH:
+    Debug.Print "Aux_Classify401_411ToDict error " & Err.Number & " : " & Err.Description
+End Sub
+
+Private Function Aux_IsSynthetic401_411(ByVal acc As String) As Boolean
+    ' Retourne True si le compte est un synthetique genere par Balance_Normalize
+    ' lors d'une execution precedente : prefixe 4010, 4011, 4110 ou 4111
+    ' suivi uniquement de zeros (ou aucun caractere si longueur = 4).
+    ' Cela evite qu'un compte synthetique soit reintegre comme auxiliaire
+    ' et provoque un double comptage lors d'une reexecution.
+    Dim prefix4 As String
+    If Len(acc) < 4 Then Exit Function
+    prefix4 = Left$(acc, 4)
+    Select Case prefix4
+        Case "4010", "4011", "4110", "4111"
+            Aux_IsSynthetic401_411 = Aux_IsAllZeros(Mid$(acc, 5))
+    End Select
+End Function
+
+Private Function Aux_IsAllZeros(ByVal s As String) As Boolean
+    ' Retourne True si la chaine est vide ou ne contient que des '0'.
+    ' Utilise par Aux_IsSynthetic401_411 pour identifier le suffixe d'un compte synthetique.
+    Dim i As Long
+    If Len(s) = 0 Then
+        Aux_IsAllZeros = True
+        Exit Function
+    End If
+    For i = 1 To Len(s)
+        If Mid$(s, i, 1) <> "0" Then Exit Function
+    Next i
+    Aux_IsAllZeros = True
 End Function

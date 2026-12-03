@@ -86,6 +86,28 @@ Public Function BuildDefaultFileName(ByVal client As String, ByVal exo As String
                            " V" & safeVer & ".xlsx")
 End Function
 
+' Nom du PDF : "aamm CLIENT - Dossier de gestion au jjmmaaaa vVersion.pdf" (v minuscule).
+' Date invalide : "XXXX CLIENT - Dossier de gestion au XXXXXXXX vVersion.pdf".
+Public Function BuildPdfDefaultFileName(ByVal client As String, ByVal exo As String, ByVal ver As String) As String
+    Dim d As Date
+    Dim aamm As String, jjmmaaaa As String
+    Dim safeClient As String, safeVer As String
+
+    safeClient = CleanFileName(client)
+    safeVer = CleanFileName(ver)
+
+    If Not IsValidExerciceDate_UI(exo, d) Then
+        BuildPdfDefaultFileName = CleanFileName("XXXX " & safeClient & " - Dossier de gestion au XXXXXXXX v" & safeVer & ".pdf")
+        Exit Function
+    End If
+
+    aamm = Format$(d, "yymm")
+    jjmmaaaa = Format$(d, "ddmmyyyy")
+    BuildPdfDefaultFileName = CleanFileName(aamm & " " & safeClient & _
+                              " - Dossier de gestion au " & jjmmaaaa & _
+                              " v" & safeVer & ".pdf")
+End Function
+
 Public Function GetFolderFromPath(ByVal fullPath As String) As String
     Dim p As Long
     p = InStrRev(fullPath, Application.PathSeparator)
@@ -443,6 +465,34 @@ Public Function ExtractProcedureName(ByVal lineText As String) As String
     Next idx
 End Function
 
+' ============================================================
+' Calcule la date d'exercice N-1 a partir de la date N.
+' Soustrait exactement 1 an. Si le jour n'existe pas en N-1
+' (ex: 29/02 en annee bissextile -> 28/02), on prend le dernier
+' jour du meme mois en N-1.
+' Retourne une chaine "dd/mm/yyyy", ou vide si sN est invalide.
+' ============================================================
+Public Function ComputeExerciceN1(ByVal sN As String) As String
+    Dim dN As Date
+    Dim yyyy1 As Long, mm1 As Long, dd1 As Long, maxDay As Long
+
+    On Error GoTo EH
+    If Not IsValidExerciceDate_UI(sN, dN) Then Exit Function
+
+    yyyy1 = Year(dN) - 1
+    mm1   = Month(dN)
+    dd1   = Day(dN)
+
+    ' Clamp le jour si le mois de N-1 est plus court (ex: 29/02 -> 28/02)
+    maxDay = Day(DateSerial(yyyy1, mm1 + 1, 0))
+    If dd1 > maxDay Then dd1 = maxDay
+
+    ComputeExerciceN1 = Format$(DateSerial(yyyy1, mm1, dd1), "dd/mm/yyyy")
+    Exit Function
+EH:
+    ComputeExerciceN1 = vbNullString
+End Function
+
 Public Function CountOccurrences(ByVal sourceText As String, ByVal targetText As String) As Long
     Dim startPos As Long
     Dim hitPos As Long
@@ -456,6 +506,30 @@ Public Function CountOccurrences(ByVal sourceText As String, ByVal targetText As
         CountOccurrences = CountOccurrences + 1
         startPos = hitPos + Len(targetText)
     Loop
+End Function
+
+' Ouvre un classeur (balance, FEC .xlsx...) en lecture seule SANS l'afficher : ecran fige
+' pendant l'ouverture, fenetre masquee aussitot, puis retour au wbSource (onglet EasYFS).
+' Les lectures (Range, UsedRange, Find...) fonctionnent sur un classeur a fenetre masquee.
+' Fermer ensuite par wb.Close SaveChanges:=False, comme avant. Une erreur d'ouverture est
+' renvoyee a l'appelant.
+Public Function OpenWorkbookQuiet(ByVal path As String) As Workbook
+    Dim wb As Workbook
+    Dim oldScreen As Boolean
+    Dim errNum As Long, errDesc As String
+
+    oldScreen = Application.ScreenUpdating
+    Application.ScreenUpdating = False
+    On Error Resume Next
+    Set wb = Workbooks.Open(fileName:=path, UpdateLinks:=0, ReadOnly:=True, IgnoreReadOnlyRecommended:=True, AddToMru:=False)
+    errNum = Err.Number: errDesc = Err.Description
+    Err.Clear
+    If Not wb Is Nothing Then wb.Windows(1).Visible = False
+    ThisWorkbook.Activate
+    On Error GoTo 0
+    Application.ScreenUpdating = oldScreen
+    If errNum <> 0 Then Err.Raise errNum, "OpenWorkbookQuiet", errDesc
+    Set OpenWorkbookQuiet = wb
 End Function
 
 

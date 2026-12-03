@@ -1,9 +1,9 @@
 VERSION 5.00
 Begin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} frmLeadMeta 
-   ClientHeight    =   8076
-   ClientLeft      =   132
-   ClientTop       =   552
-   ClientWidth     =   10284
+   ClientHeight    =   10212
+   ClientLeft      =   36
+   ClientTop       =   216
+   ClientWidth     =   12024
    OleObjectBlob   =   "frmLeadMeta.frx":0000
    StartUpPosition =   1  'CenterOwner
 End
@@ -14,6 +14,14 @@ Attribute VB_PredeclaredId = True
 Attribute VB_Exposed = False
 
 
+
+
+
+
+
+
+
+
 Option Explicit
 
 'CHANGE: aucun controle cree dynamiquement, uniquement controles designer
@@ -22,21 +30,28 @@ Private mSubmitInProgress As Boolean
 Private mWarnedMissingKE As Boolean
 Private mWarnedMissingExportControls As Boolean
 
-Private Sub CheckBox1_Click()
-End Sub
 
 Private Sub UserForm_Initialize()
     'CHANGE: initialisation basee sur controles existants uniquement
     On Error GoTo EH
 
     ModNovancesTheme.AppliquerTheme Me
-    ModNovancesTheme.AjouterBarreTitre Me, "Paramètres"
+    ModNovancesTheme.AjouterBarreTitre Me, "Param" & ChrW$(232) & "tre"
 
     SetCtrlCaptionIfExists "", "Informations dossier"
 
     If ControlExists("txtClient") Then SetCtrlValueIfExists "txtClient", gClient
     If ControlExists("txtExercice") Then SetCtrlValueIfExists "txtExercice", gExercice
     If ControlExists("txtVersion") Then SetCtrlValueIfExists "txtVersion", gVersion
+
+    ' Exercice N-1 : prefill depuis global ou calcul auto depuis N
+    If ControlExists("txtExerciceN1") Then
+        If Len(Trim$(gExerciceN1)) > 0 Then
+            SetCtrlValueIfExists "txtExerciceN1", gExerciceN1
+        ElseIf Len(Trim$(gExercice)) > 0 Then
+            SetCtrlValueIfExists "txtExerciceN1", ComputeExerciceN1(gExercice)
+        End If
+    End If
 
     If ControlExists("chkKE") Then
         SetCtrlValueIfExists "chkKE", CBool(gGenerateInKE)
@@ -52,6 +67,10 @@ Private Sub UserForm_Initialize()
         EnsureExportModeDefault
     End If
 
+    If Not modLeadsWizard.BGCompil_ArrayHasRows(gArrCompiled) Then
+        SetCtrlEnabledIfExists "cmdbalancedown", False
+    End If
+
 CleanExit:
     Exit Sub
 EH:
@@ -63,6 +82,159 @@ Private Sub cmdCancel_Click()
     Unload Me
 End Sub
 
+Private Sub cmdbalancedown_Click()
+    Dim folder As String
+    Dim defaultName As String
+    Dim pickedPath As Variant
+    Dim finalPath As String
+    Dim wb As Workbook
+    Dim wbOut As Workbook
+    Dim wsOut As Worksheet
+    Dim arrOut() As Variant
+    Dim i As Long
+    Dim delErr As String
+    Dim oldAlerts As Boolean
+    Dim oldScreen As Boolean
+    Dim dExo As Date
+    Dim vClient As String
+    Dim vExercice As String
+    Dim vVersion As String
+    Dim vN1 As String   ' AJOUT: saisie N-1 lue depuis txtExerciceN1
+    Dim dN1 As Date     ' AJOUT: date N-1 parsee par IsValidExerciceDate_UI
+
+    On Error GoTo EH
+    oldAlerts = Application.DisplayAlerts                                  ' AJOUT: conserve l'etat Excel avant toute sortie possible.
+    oldScreen = Application.ScreenUpdating                                  ' AJOUT: conserve l'etat Excel avant toute sortie possible.
+
+    If Not TryReadRequiredText("txtClient", "Client manquant : renseignez le client avant d'enregistrer la balance comparative.", vClient) Then GoTo CleanExit ' MODIF: lit le champ Client sans imposer le bouton Generer FS.
+    If Not TryReadRequiredText("txtExercice", "Date de cloture N manquante : renseignez la date avant d'enregistrer la balance comparative.", vExercice) Then GoTo CleanExit ' MODIF: lit le champ Date N sans imposer le bouton Generer FS.
+    If Not TryReadRequiredText("txtVersion", "Version manquante : renseignez la version avant d'enregistrer la balance comparative.", vVersion) Then GoTo CleanExit ' MODIF: lit le champ Version sans imposer le bouton Generer FS.
+
+    If Not IsValidExerciceDate_UI(vExercice, dExo) Then                    ' MODIF: reutilise la validation/calcul de date existante du projet.
+        MsgBox "Date de cloture N invalide.", vbExclamation
+        SelectAllIfExists "txtExercice"
+        GoTo CleanExit
+    End If
+
+    gClient = vClient                                                       ' MODIF: initialise/met a jour gClient depuis le formulaire.
+    gExercice = Format$(dExo, "dd/mm/yyyy")                                 ' MODIF: initialise/met a jour gExercice depuis la date N calculee.
+    gVersion = vVersion                                                     ' MODIF: initialise/met a jour gVersion depuis le formulaire.
+    SetCtrlValueIfExists "txtExercice", gExercice                           ' MODIF: aligne l'affichage sur la date interpretee par la logique existante.
+
+    ' AJOUT: gExerciceN1 - meme logique de transformation que gExercice (IsValidExerciceDate_UI + Format dd/mm/yyyy)
+    If ControlExists("txtExerciceN1") Then
+        vN1 = Trim$(CStr(GetCtrlValueIfExists("txtExerciceN1", "")))
+        If Len(vN1) > 0 Then
+            If IsValidExerciceDate_UI(vN1, dN1) Then
+                gExerciceN1 = Format$(dN1, "dd/mm/yyyy")
+                SetCtrlValueIfExists "txtExerciceN1", gExerciceN1
+            End If
+            ' Saisie invalide : gExerciceN1 conserve sa valeur courante
+        Else
+            ' Champ vide : calcul automatique depuis gExercice (N - 1 an)
+            gExerciceN1 = ComputeExerciceN1(gExercice)
+            SetCtrlValueIfExists "txtExerciceN1", gExerciceN1
+        End If
+    End If
+
+    If Not modLeadsWizard.BGCompil_ArrayHasRows(gArrCompiled) Then
+        MsgBox "La balance comparative n'existe pas encore. Compilez d'abord les balances N et N-1.", vbExclamation
+        GoTo CleanExit
+    End If
+
+    If UBound(gArrCompiled, 2) < 4 Then
+        MsgBox "La balance comparative compilee ne contient pas les 4 colonnes attendues.", vbExclamation
+        GoTo CleanExit
+    End If
+
+    If Len(Trim$(gPathN)) = 0 Then
+        MsgBox "Chemin de la balance N introuvable : impossible de determiner le dossier d'enregistrement.", vbExclamation
+        GoTo CleanExit
+    End If
+
+    folder = GetFolderFromPath(gPathN)                                      ' AJOUT: reutilise le dossier source de la balance N.
+    If Len(Trim$(folder)) = 0 Then
+        MsgBox "Dossier de la balance N introuvable : " & gPathN, vbExclamation
+        GoTo CleanExit
+    End If
+    If Len(Dir$(folder, vbDirectory)) = 0 Then
+        MsgBox "Le dossier de la balance N est inaccessible : " & folder, vbExclamation
+        GoTo CleanExit
+    End If
+    If Right$(folder, 1) <> Application.PathSeparator Then folder = folder & Application.PathSeparator
+
+    defaultName = BuildBalanceComparativeFileName(gClient, gExercice, gVersion)        ' MODIF: nom AAMM CLIENT - Balance comparative au JJMMAAAA Vversion.
+    If Len(defaultName) > 180 Then defaultName = Left$(defaultName, 175) & ".xlsx"
+
+    pickedPath = PromptSaveAsPath_NoUI(folder & defaultName)                 ' AJOUT: meme logique de choix de chemin que wbOut.
+    If VarType(pickedPath) = vbBoolean Then
+        If pickedPath = False Then GoTo CleanExit
+    End If
+
+    finalPath = CStr(pickedPath)
+    If LCase$(Right$(finalPath, 5)) <> ".xlsx" Then finalPath = finalPath & ".xlsx"
+
+    For Each wb In Application.Workbooks                                     ' AJOUT: meme controle fichier ouvert que wbOut.
+        If Len(wb.FullName) > 0 Then
+            If LCase$(wb.FullName) = LCase$(finalPath) Then
+                MsgBox "Le fichier cible est deja ouvert :" & vbCrLf & finalPath & vbCrLf & "Fermez-le puis relancez.", vbExclamation
+                GoTo CleanExit
+            End If
+        End If
+    Next wb
+
+    If FileExists(finalPath) Then                                            ' AJOUT: meme confirmation d'ecrasement que wbOut.
+        If MsgBox("Un fichier existe deja :" & vbCrLf & finalPath & vbCrLf & vbCrLf & _
+                  "Souhaitez-vous l'ecraser ?", vbQuestion + vbYesNo, "Fichier existant") <> vbYes Then
+            GoTo CleanExit
+        End If
+        If Not TryDeleteFile(finalPath, delErr) Then
+            MsgBox "Impossible de supprimer le fichier existant." & vbCrLf & delErr, vbCritical
+            GoTo CleanExit
+        End If
+    End If
+
+    Application.DisplayAlerts = False
+    Application.ScreenUpdating = False
+
+    Set wbOut = Workbooks.Add(xlWBATWorksheet)                               ' AJOUT: classeur dedie a la balance comparative.
+    Set wsOut = wbOut.Worksheets(1)
+    wsOut.Name = "Balance comparative"
+
+    ReDim arrOut(1 To UBound(gArrCompiled, 1), 1 To 4)
+    For i = 1 To UBound(gArrCompiled, 1)
+        If IsNumeric(gArrCompiled(i, 1)) Then                                ' AJOUT: conserve les comptes en valeur numerique.
+            arrOut(i, 1) = CDbl(gArrCompiled(i, 1))
+        Else
+            arrOut(i, 1) = gArrCompiled(i, 1)
+        End If
+        arrOut(i, 2) = gArrCompiled(i, 2)
+        arrOut(i, 3) = gArrCompiled(i, 3)
+        arrOut(i, 4) = gArrCompiled(i, 4)
+    Next i
+
+    wsOut.Range("A1:D1").value = Array("Compte", "Libell" & ChrW$(233), "Solde N", "Solde N-1") ' AJOUT: entetes demandes.
+    wsOut.Range("A2").Resize(UBound(arrOut, 1), 4).value = arrOut            ' AJOUT: export de la balance comparative compilee.
+    wsOut.Columns("A").NumberFormat = "0"                                    ' AJOUT: format numerique pour les comptes.
+    wsOut.Columns("C:D").NumberFormat = "0.00"                               ' AJOUT: format montant simple pour les soldes.
+
+    wbOut.SaveAs fileName:=finalPath, FileFormat:=xlOpenXMLWorkbook, Local:=True ' AJOUT: enregistrement identique au principe wbOut.
+    wbOut.Close SaveChanges:=False                                      ' MODIF: ferme le classeur temporaire exporte pour ne pas l'afficher apres sauvegarde.
+    Set wbOut = Nothing                                                  ' MODIF: evite toute activation/ouverture automatique du fichier sauvegarde.
+    MsgBox "Balance comparative enregistree avec succes :" & vbCrLf & finalPath, vbInformation
+
+CleanExit:
+    On Error Resume Next
+    If Not wbOut Is Nothing Then wbOut.Close SaveChanges:=False          ' MODIF: ferme tout classeur temporaire restant sans ouvrir le fichier exporte.
+    Set wbOut = Nothing                                                  ' MODIF: liberation de la reference temporaire.
+    Application.DisplayAlerts = oldAlerts
+    Application.ScreenUpdating = oldScreen
+    On Error GoTo 0
+    Exit Sub
+EH:
+    MsgBox "Erreur pendant l'enregistrement de la balance comparative : " & Err.Number & vbCrLf & Err.Description, vbCritical
+    Resume CleanExit
+End Sub
 Private Sub cmdOK_Click()
     Dim dExo As Date
     Dim vClient As String
@@ -88,6 +260,30 @@ Private Sub cmdOK_Click()
     gClient = vClient
     gExercice = vExercice
     gVersion = vVersion
+
+    ' Exercice N-1 : manuel si saisi, sinon calcul automatique depuis N
+    If ControlExists("txtExerciceN1") Then
+        Dim vN1 As String
+        Dim dN1Check As Date
+        vN1 = Trim$(CStr(GetCtrlValueIfExists("txtExerciceN1", "")))
+        If Len(vN1) = 0 Then
+            ' Calcul automatique : N-1 = N - 1 an
+            gExerciceN1 = ComputeExerciceN1(gExercice)
+            SetCtrlValueIfExists "txtExerciceN1", gExerciceN1
+        Else
+            If IsValidExerciceDate_UI(vN1, dN1Check) Then
+                gExerciceN1 = Format$(dN1Check, "dd/mm/yyyy")
+                SetCtrlValueIfExists "txtExerciceN1", gExerciceN1
+            Else
+                MsgBox "Format d'exercice N-1 invalide.", vbExclamation
+                SelectAllIfExists "txtExerciceN1"
+                GoTo CleanExit
+            End If
+        End If
+    Else
+        ' Controle absent : calcul auto systematique
+        gExerciceN1 = ComputeExerciceN1(gExercice)
+    End If
 
     'CHANGE: choix K? pilote uniquement via chkKE du designer
     If ControlExists("chkKE") Then
@@ -316,6 +512,29 @@ Private Sub SetCtrlEnabledIfExists(ByVal ctrlName As String, ByVal v As Boolean)
     If Not c Is Nothing Then CallByName c, "Enabled", VbLet, v
     On Error GoTo 0
 End Sub
+
+Private Function BuildBalanceComparativeFileName(ByVal client As String, ByVal exo As String, ByVal ver As String) As String
+    Dim d As Date
+    Dim aamm As String
+    Dim jjmmaaaa As String
+    Dim safeClient As String
+    Dim safeVer As String
+
+    safeClient = CleanFileName(client)
+    safeVer = CleanFileName(ver)
+
+    If Not IsValidExerciceDate_UI(exo, d) Then                              ' MODIF: reutilise la validation de date des leads.
+        BuildBalanceComparativeFileName = CleanFileName("XXXX " & safeClient & " - Balance comparative au XXXXXXXX V" & safeVer & ".xlsx")
+        Exit Function
+    End If
+
+    aamm = Format$(d, "yymm")                                               ' MODIF: AAMM issu de la date de cloture N.
+    jjmmaaaa = Format$(d, "ddmmyyyy")                                       ' MODIF: JJMMAAAA issu de la date de cloture N.
+    BuildBalanceComparativeFileName = CleanFileName(aamm & " " & safeClient & _
+                                      " - Balance comparative au " & jjmmaaaa & _
+                                      " V" & safeVer & ".xlsx")             ' MODIF: nom AAMM CLIENT - Balance comparative au JJMMAAAA Vversion.
+End Function
+
 
 
 
